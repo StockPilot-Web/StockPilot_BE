@@ -3,7 +3,81 @@ import { prisma } from '../../config/db';
 import { generateAccessToken } from '../../common/utils/jwt';
 import { scannerService } from './scanner.service';
 
+const EXPO_PROJECT_ID = process.env.EXPO_PROJECT_ID || 'd110abc6-8b30-4959-8df7-7528b7134272';
+const EXPO_CHANNEL_NAME = process.env.EXPO_CHANNEL_NAME || 'production';
+const EXPO_RUNTIME_VERSION = process.env.EXPO_RUNTIME_VERSION || '1.0.0';
+const FALLBACK_EXPO_GROUP_ID = '5decd7cf-d656-425c-ba40-c35e5631264c';
+const EXPO_CACHE_TTL_MS = 60_000;
+
+let cachedExpoUrl: { url: string; updateGroup: string; fetchedAt: number } | null = null;
+
 export class ScannerController {
+  /**
+   * GET /api/v1/scanner/expo-url
+   * Queries Expo's update manifest endpoint for the latest published updateGroup on the configured channel.
+   */
+  async getLatestExpoUrl(_req: Request, res: Response, _next: NextFunction) {
+    const now = Date.now();
+    if (cachedExpoUrl && now - cachedExpoUrl.fetchedAt < EXPO_CACHE_TTL_MS) {
+      return res.status(200).json({
+        success: true,
+        data: {
+          url: cachedExpoUrl.url,
+          updateGroup: cachedExpoUrl.updateGroup,
+          channel: EXPO_CHANNEL_NAME,
+          cached: true,
+        },
+      });
+    }
+
+    try {
+      const response = await fetch(`https://u.expo.dev/${EXPO_PROJECT_ID}`, {
+        method: 'GET',
+        headers: {
+          'expo-platform': 'android',
+          'expo-runtime-version': EXPO_RUNTIME_VERSION,
+          'expo-channel-name': EXPO_CHANNEL_NAME,
+          'expo-protocol-version': '1',
+          accept: 'multipart/mixed, application/json',
+        },
+        signal: AbortSignal.timeout(5000),
+      });
+
+      if (response.ok) {
+        const body = await response.text();
+        const match = body.match(/"updateGroup"\s*:\s*"([a-f0-9-]+)"/i);
+        if (match?.[1]) {
+          const updateGroup = match[1];
+          const url = `exp://u.expo.dev/${EXPO_PROJECT_ID}/group/${updateGroup}`;
+          cachedExpoUrl = { url, updateGroup, fetchedAt: now };
+          return res.status(200).json({
+            success: true,
+            data: {
+              url,
+              updateGroup,
+              channel: EXPO_CHANNEL_NAME,
+              cached: false,
+            },
+          });
+        }
+      }
+    } catch {
+      // Fall through to cached/fallback URL when Expo is unreachable
+    }
+
+    const fallbackGroup = cachedExpoUrl?.updateGroup || FALLBACK_EXPO_GROUP_ID;
+    const fallbackUrl = `exp://u.expo.dev/${EXPO_PROJECT_ID}/group/${fallbackGroup}`;
+    return res.status(200).json({
+      success: true,
+      data: {
+        url: fallbackUrl,
+        updateGroup: fallbackGroup,
+        channel: EXPO_CHANNEL_NAME,
+        fallback: true,
+      },
+    });
+  }
+
   /**
    * POST /api/v1/scanner/pair
    * Direct pairing endpoint: accepts a 6-character code generated on Web POS.
