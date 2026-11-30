@@ -38,7 +38,7 @@ const PROPOSAL_DEDUP_MS = 12 * 60 * 60 * 1000;
 export class AutonomousRestockService {
   private static instance: AutonomousRestockService | null = null;
 
-  constructor(private readonly prisma: PrismaClient = defaultPrisma) {}
+  constructor(private readonly prisma: PrismaClient = defaultPrisma) { }
 
   public static getInstance(prisma: PrismaClient = defaultPrisma): AutonomousRestockService {
     if (!AutonomousRestockService.instance) {
@@ -201,7 +201,7 @@ export class AutonomousRestockService {
       const costText = proposal.estimatedCost > 0 ? ` (~${proposal.estimatedCost.toLocaleString('vi-VN')}đ)` : '';
       await pushService
         .sendToOwners(storeId, {
-          title: `🤖 Pilot AI: Đề xuất nhập ${proposal.productName}`,
+          title: `Pilot AI: Đề xuất nhập ${proposal.productName}`,
           body: `Còn ${proposal.currentStock} sp (mức an toàn ${proposal.minStockLevel}). AI soạn sẵn phiếu nhập ${proposal.suggestedQty} sp${costText}. Mở app để duyệt ngay!`,
           data: {
             type: 'restock_proposal',
