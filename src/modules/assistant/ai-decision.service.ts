@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { AiInteractionStatus, Prisma, PrismaClient, Role } from '@prisma/client';
 import { prisma as defaultPrisma } from '../../config/db';
 import { logger } from '../../common/logger';
@@ -5,7 +6,7 @@ import { canViewFinancials } from '../../common/utils/role-access';
 import { DecisionEngineService } from '../decision-engine/decision-engine.service';
 import { AnalyticsService } from '../analytics/analytics.service';
 import { AssistantService, FINANCIAL_DATA_RESTRICTED_MESSAGE, normalizeVietnameseVoiceQuery } from './assistant.service';
-import { aiMemoryService } from './ai-memory.service';
+import { aiMemoryService, calculateHybridSimilarity } from './ai-memory.service';
 import { LlmFailureReason, LlmResult, LlmUnavailableError, OpenAiClient } from './llm/openai-client';
 import { rankSuggestions, ReorderCandidate } from './suggestion-ranking';
 import { MultiAgentOrchestrator } from './agents/multi-agent.orchestrator';
@@ -25,6 +26,50 @@ export interface AiAnswerMeta {
 }
 
 const RULES_MODEL = 'StockPilot-Rules-v2';
+
+interface DailyCacheEntry {
+  question: string;
+  answer: string;
+  createdAt: number;
+}
+
+interface DailyCacheBucket {
+  fingerprint: string;
+  entries: Map<string, DailyCacheEntry>;
+}
+
+const DAILY_CACHE_MAX_BUCKETS = 100;
+const DAILY_CACHE_MAX_ENTRIES_PER_BUCKET = 50;
+
+function getTodayDateVN(): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date());
+}
+
+function canonicalizeQuestion(q: string): string {
+  return q
+    .toLowerCase()
+    .replace(/[?!.,;:()[\]"'`~]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractNumericTokens(q: string): string {
+  return (q.match(/\d+/g) || []).join(',');
+}
+
+const STORE_BUSINESS_KEYWORDS = [
+  'tồn kho', 'ton kho', 'hết hàng', 'het hang', 'sắp hết', 'sap het', 'tồn nhiều', 'ton nhieu',
+  'doanh thu', 'lợi nhuận', 'loi nhuan', 'giá vốn', 'gia von', 'giá bán', 'gia ban',
+  'giảm giá', 'giam gia', 'chiến dịch', 'chien dich', 'khuyến mãi', 'khuyen mai', 'xả hàng', 'xa hang',
+  'đơn hàng', 'don hang', 'sản phẩm', 'san pham', 'cảnh báo', 'canh bao', 'rủi ro', 'rui ro',
+  'hôm nay', 'hom nay', 'tháng này', 'thang nay', 'tuần này', 'tuan nay', 'đọng vốn', 'dong von',
+  'bán chạy', 'ban chay', 'bán chậm', 'ban cham', 'doanh số', 'doanh so', 'lãi', 'lỗ',
+];
+
+function isStoreBusinessQuery(question: string): boolean {
+  const lower = question.toLowerCase();
+  return STORE_BUSINESS_KEYWORDS.some((kw) => lower.includes(kw));
+}
 
 export type AssistantLanguage = 'vi' | 'en';
 
@@ -114,6 +159,8 @@ function dataBlock(question: string, data: unknown): string {
  * rule-based answer is returned with source "RULES". Nothing here writes business data.
  */
 export class AiDecisionService {
+  private readonly dailyResponseCache = new Map<string, DailyCacheBucket>();
+
   constructor(
     private readonly prisma: PrismaClient = defaultPrisma,
     private readonly rules: AssistantService = new AssistantService(prisma),
@@ -121,6 +168,101 @@ export class AiDecisionService {
     private readonly decisionEngine: DecisionEngineService = new DecisionEngineService(prisma),
     private readonly analytics: AnalyticsService = new AnalyticsService()
   ) {}
+
+  /**
+   * Computes a fast fingerprint of the store's mutable business state (orders, stock movements,
+   * items, inventory balances, alerts, pricing recommendations). When nothing has changed, the
+   * fingerprint stays identical; any data mutation immediately changes it and invalidates cache.
+   */
+  private async getStoreDataFingerprint(storeId: number): Promise<string | null> {
+    try {
+      const p = this.prisma as any;
+      if (
+        !p?.order?.aggregate ||
+        !p?.stockMovement?.aggregate ||
+        !p?.stockItem?.aggregate ||
+        !p?.inventoryBalance?.aggregate
+      ) {
+        return null;
+      }
+
+      const [orders, movements, items, balances, alerts, pricing] = await Promise.all([
+        p.order.aggregate({ where: { storeId }, _count: true, _max: { updatedAt: true, createdAt: true } }),
+        p.stockMovement.aggregate({ where: { storeId }, _count: true, _max: { createdAt: true } }),
+        p.stockItem.aggregate({ where: { storeId }, _count: true, _max: { updatedAt: true } }),
+        p.inventoryBalance.aggregate({ where: { storeId }, _sum: { quantity: true, reservedQuantity: true }, _max: { updatedAt: true } }),
+        p.alert?.aggregate
+          ? p.alert.aggregate({ where: { storeId }, _count: true, _max: { updatedAt: true } })
+          : Promise.resolve(null),
+        p.pricingRecommendation?.aggregate
+          ? p.pricingRecommendation.aggregate({ where: { storeId }, _count: true, _max: { createdAt: true } })
+          : Promise.resolve(null),
+      ]);
+
+      const raw = JSON.stringify({
+        o: [orders._count, orders._max?.updatedAt?.toISOString?.() ?? null, orders._max?.createdAt?.toISOString?.() ?? null],
+        m: [movements._count, movements._max?.createdAt?.toISOString?.() ?? null],
+        i: [items._count, items._max?.updatedAt?.toISOString?.() ?? null],
+        b: [balances._sum?.quantity ?? 0, balances._sum?.reservedQuantity ?? 0, balances._max?.updatedAt?.toISOString?.() ?? null],
+        a: alerts ? [alerts._count, alerts._max?.updatedAt?.toISOString?.() ?? null] : null,
+        p: pricing ? [pricing._count, pricing._max?.createdAt?.toISOString?.() ?? null] : null,
+      });
+
+      return createHash('sha256').update(raw).digest('hex').slice(0, 16);
+    } catch {
+      return null;
+    }
+  }
+
+  private lookupDailyCache(bucketKey: string, fingerprint: string, ask: string): DailyCacheEntry | null {
+    const bucket = this.dailyResponseCache.get(bucketKey);
+    if (!bucket) return null;
+
+    if (bucket.fingerprint !== fingerprint) {
+      // Store data changed — purge stale entries for this bucket immediately
+      this.dailyResponseCache.delete(bucketKey);
+      return null;
+    }
+
+    const canonical = canonicalizeQuestion(ask);
+    const exact = bucket.entries.get(canonical);
+    if (exact) return exact;
+
+    const askNums = extractNumericTokens(canonical);
+    let best: DailyCacheEntry | null = null;
+    let bestScore = -1;
+
+    for (const [entryCanonical, entry] of bucket.entries.entries()) {
+      if (extractNumericTokens(entryCanonical) !== askNums) continue;
+      const { score } = calculateHybridSimilarity(canonical, entryCanonical);
+      if (score >= 0.92 && score > bestScore) {
+        bestScore = score;
+        best = entry;
+      }
+    }
+    return best;
+  }
+
+  private storeDailyCache(bucketKey: string, fingerprint: string, ask: string, answer: string): void {
+    const canonical = canonicalizeQuestion(ask);
+    if (!canonical || !answer) return;
+
+    let bucket = this.dailyResponseCache.get(bucketKey);
+    if (!bucket || bucket.fingerprint !== fingerprint) {
+      if (this.dailyResponseCache.size >= DAILY_CACHE_MAX_BUCKETS) {
+        const oldestKey = this.dailyResponseCache.keys().next().value;
+        if (oldestKey) this.dailyResponseCache.delete(oldestKey);
+      }
+      bucket = { fingerprint, entries: new Map() };
+      this.dailyResponseCache.set(bucketKey, bucket);
+    }
+
+    if (bucket.entries.size >= DAILY_CACHE_MAX_ENTRIES_PER_BUCKET) {
+      const oldestEntryKey = bucket.entries.keys().next().value;
+      if (oldestEntryKey) bucket.entries.delete(oldestEntryKey);
+    }
+    bucket.entries.set(canonical, { question: ask, answer, createdAt: Date.now() });
+  }
 
   async explainSku(storeId: number, stockItemId: number, question: string | undefined, role: Role | undefined, userId?: number) {
     const base = await this.rules.explainSku(storeId, stockItemId, question, role);
@@ -776,11 +918,51 @@ export class AiDecisionService {
     const responseLanguage = detectAssistantLanguage(question);
     const canSeeFinancials = canViewFinancials(role);
 
-    // 1. Kiểm tra Semantic Cache (Bộ nhớ AI nội bộ) trước khi gọi Gemini API
-    const memoryHit = process.env.NODE_ENV !== 'test' ? await aiMemoryService.findSimilarAnswer(ask, 0.75) : null;
+    // 1A. Same-Day + Unchanged-Data Cache:
+    // Nếu hỏi câu giống nhau trong cùng 1 ngày (Asia/Ho_Chi_Minh) và dữ liệu cửa hàng không thay đổi gì,
+    // trả lời ngay lập tức với dữ liệu chuẩn xác nhất. Nếu có bất kỳ thay đổi dữ liệu nào hoặc sang ngày mới,
+    // cache tự động vô hiệu hóa để tính toán lại với dữ liệu mới.
+    const dateVN = getTodayDateVN();
+    const fingerprint = process.env.NODE_ENV !== 'test' ? await this.getStoreDataFingerprint(storeId) : null;
+    const cacheBucketKey = `${storeId}:${canSeeFinancials ? 'fin' : 'staff'}:${stockItemId ?? 0}:${responseLanguage}:${dateVN}`;
+
+    if (fingerprint) {
+      const dailyHit = this.lookupDailyCache(cacheBucketKey, fingerprint, ask);
+      if (dailyHit) {
+        const interactionId = await this.record(storeId, userId, {
+          model: 'StockPilot-Daily-Data-Cache',
+          question: ask,
+          answer: dailyHit.answer,
+          status: 'SUCCESS',
+          latencyMs: 1,
+          summary: {
+            feature: 'CHAT',
+            source: 'AI',
+            cacheHit: true,
+            sameDayFingerprintHit: true,
+            dateVN,
+            fingerprint,
+          },
+        });
+
+        return {
+          ...base,
+          answer: dailyHit.answer,
+          source: 'AI' as AnswerSource,
+          model: 'StockPilot-Daily-Data-Cache',
+          interactionId,
+        };
+      }
+    }
+
+    // 1B. Kiểm tra Semantic Cache (chỉ cho câu hỏi FAQ tĩnh không liên quan số liệu cửa hàng)
+    const memoryHit =
+      process.env.NODE_ENV !== 'test' && !isStoreBusinessQuery(ask)
+        ? await aiMemoryService.findSimilarAnswer(ask, 0.78)
+        : null;
     if (memoryHit) {
       const matchPct = Math.round(memoryHit.score * 100);
-      console.log(`[AI Memory HIT] Độ khớp: ${matchPct}% - Tiết kiệm 1 lượt gọi Gemini API`);
+      console.log(`[AI Memory HIT] Độ khớp: ${matchPct}% - Tiết kiệm 1 lượt gọi LLM API`);
       const interactionId = await this.record(storeId, userId, {
         model: 'StockPilot-Semantic-Cache',
         question: ask,
@@ -855,11 +1037,16 @@ export class AiDecisionService {
       maxOutputTokens: 2500,
     }, base.answer);
 
-    // 2. Tự động học (lưu lại) cặp Câu hỏi - Câu trả lời nếu Gemini trả lời thành công
+    // 2. Lưu cache trong ngày theo fingerprint dữ liệu & tự học FAQ tĩnh
     if (ai.meta.source === 'AI' && ai.text && ai.text !== base.answer) {
-      if (process.env.NODE_ENV !== 'test') aiMemoryService.learn(ask, ai.text).catch((err) => {
-        logger.warn('ai_memory_learn_failed', { err });
-      });
+      if (fingerprint) {
+        this.storeDailyCache(cacheBucketKey, fingerprint, ask, ai.text);
+      }
+      if (process.env.NODE_ENV !== 'test' && !isStoreBusinessQuery(ask)) {
+        aiMemoryService.learn(ask, ai.text).catch((err) => {
+          logger.warn('ai_memory_learn_failed', { err });
+        });
+      }
     }
 
     return { ...base, answer: ai.text, ...ai.meta };

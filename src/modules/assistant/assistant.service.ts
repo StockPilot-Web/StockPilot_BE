@@ -1127,6 +1127,52 @@ export class AssistantService {
       };
     }
 
+    // INTENT 10: Đề xuất chiến dịch giảm giá / khuyến mãi / xả hàng
+    if (
+      q.includes('giảm giá') ||
+      q.includes('chiến dịch') ||
+      q.includes('khuyến mãi') ||
+      q.includes('xả hàng') ||
+      q.includes('gợi ý giá')
+    ) {
+      if (!canSeeFinancials) {
+        return restricted();
+      }
+      const recs = await this.prisma.pricingRecommendation.findMany({
+        where: { storeId, status: 'PENDING', action: 'DECREASE' },
+        include: { stockItem: { select: { sku: true, name: true } } },
+        orderBy: [{ riskScore: 'desc' }, { createdAt: 'desc' }],
+        take: 6,
+      });
+
+      if (recs.length === 0) {
+        return {
+          answer: `### 🏷️ ĐỀ XUẤT CHIẾN DỊCH GIẢM GIÁ\n\nHiện tại hệ thống chưa ghi nhận đề xuất giảm giá nào đang chờ duyệt. Anh/chị có thể vào mục **Gợi ý giá bán** để kiểm tra toàn bộ mặt hàng hoặc tạo điều chỉnh giá trực tiếp.`,
+          actionLinks: [{ label: 'Xem gợi ý giá bán', url: '/pricing', variant: 'primary' }],
+        };
+      }
+
+      const rows = recs.map((r, idx) => {
+        const name = r.stockItem?.name ?? `SKU #${r.stockItemId}`;
+        const sku = r.stockItem?.sku ?? '';
+        const cur = formatVND(toNumber(r.currentPrice));
+        const next = formatVND(toNumber(r.recommendedPrice));
+        const pct = Math.abs(toNumber(r.discountPct)).toFixed(1);
+        return `${idx + 1}. **${name}**${sku ? ` (\`${sku}\`)` : ''}: ${cur} → **${next}** (-${pct}%)`;
+      });
+
+      return {
+        answer: [
+          `### 🏷️ ĐỀ XUẤT CHIẾN DỊCH GIẢM GIÁ ĐANG CHỜ DUYỆT\n`,
+          `Hệ thống gợi ý **${recs.length}** mặt hàng nên ưu tiên giảm giá để đẩy nhanh vòng quay vốn:\n`,
+          ...rows,
+          `\n💡 **Lưu ý:** Em là trợ lý tư vấn (không tự ý sửa giá trên hệ thống). Anh/chị vào mục **Gợi ý giá bán** để bấm **Duyệt** áp dụng giá mới cho chiến dịch nhé!`,
+        ].join('\n'),
+        actionLinks: [{ label: 'Duyệt gợi ý giá bán', url: '/pricing', variant: 'primary' }],
+        dataSnapshot: { pendingDiscounts: recs },
+      };
+    }
+
     // DEFAULT FALLBACK: Khi câu hỏi tự do ngoài phạm vi rule hoặc AI tạm thời gián đoạn
     return {
       answer: canSeeFinancials
