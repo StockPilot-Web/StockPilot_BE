@@ -3,6 +3,7 @@ import { PrismaClient, Prisma, AlertType, AlertSeverity, AlertStatus, Role } fro
 import { prisma as defaultPrisma } from '../../config/db';
 import { ConflictError, NotFoundError } from '../../common/errors/app-error';
 import { AuditLogService } from '../../common/services/audit-log.service';
+import { PushNotificationService } from '../../common/services/push-notification.service';
 import { canViewFinancials } from '../../common/utils/role-access';
 import { logger } from '../../common/logger';
 import { classifyRisk } from '../decision-engine/risk-classification';
@@ -43,6 +44,8 @@ export interface AlertEvaluationInput {
   lowRiskThreshold?: number;
   highRiskThreshold?: number;
   criticalRiskThreshold?: number;
+  slowMovingDays?: number;
+  deadStockDays?: number;
 }
 
 /**
@@ -101,6 +104,24 @@ export function describeOverstock(sku: string, availableStock: number, detail?: 
   return `Sản phẩm ${sku}: ${parts.join('; ')}.`;
 }
 
+/**
+ * Maps days without a sale to the shared 0-100 alert risk scale.
+ * Slow-moving starts at 50, dead stock at 75, and critical dead stock at 100.
+ */
+export function calculateSlowMovingRiskScore(
+  daysSinceLastSale: number | null,
+  slowMovingDays: number,
+  deadStockDays: number
+): number {
+  if (daysSinceLastSale === null || daysSinceLastSale < slowMovingDays) return 0;
+  if (daysSinceLastSale >= deadStockDays * 2) return 100;
+  if (daysSinceLastSale >= deadStockDays) {
+    return Math.min(100, Math.round(75 + ((daysSinceLastSale - deadStockDays) / deadStockDays) * 25));
+  }
+  const range = Math.max(1, deadStockDays - slowMovingDays);
+  return Math.min(75, Math.round(50 + ((daysSinceLastSale - slowMovingDays) / range) * 25));
+}
+
 export class AlertService {
   constructor(private readonly prisma: PrismaClient = defaultPrisma) {}
 
@@ -142,6 +163,8 @@ export class AlertService {
       unusualDemand,
       highRiskThreshold = 50,
       criticalRiskThreshold = 75,
+      slowMovingDays = 60,
+      deadStockDays = 90,
     } = input;
 
     // Same categories as the Decision Engine overview (see risk-classification.ts).
@@ -248,13 +271,14 @@ export class AlertService {
     } | null = null;
 
     if (!isDeadStock && isSlowMoving) {
+      const slowMovingRiskScore = calculateSlowMovingRiskScore(daysSinceLastSale, slowMovingDays, deadStockDays);
       slowMovingTrigger = {
         type: 'SLOW_MOVING',
         severity: 'WARNING',
-        riskScore: 0,
+        riskScore: slowMovingRiskScore,
         title: `Hàng bán chậm: ${sku}`,
         message: `Sản phẩm ${sku} không ghi nhận doanh số bán trong ${daysSinceLastSale ?? 'nhiều'} ngày.`,
-        reasonJson: { ...analysisEvidence, isSlowMoving, daysSinceLastSale },
+        reasonJson: { ...analysisEvidence, isSlowMoving, daysSinceLastSale, slowMovingRiskScore, slowMovingDays, deadStockDays },
       };
     }
 
@@ -315,7 +339,7 @@ export class AlertService {
           },
         });
 
-        await this.notifyStoreUsers(db, storeId, createdAlert.id, trigger.title, trigger.message);
+        await this.notifyStoreUsers(db, storeId, createdAlert.id, trigger.type, trigger.title, trigger.message);
       } else {
         // Edge-triggered: an alert the owner resolved by hand stays resolved while its condition
         // persists; it reopens only after the engine has seen the condition clear (resolvedBy ENGINE).
@@ -342,7 +366,7 @@ export class AlertService {
         });
 
         if (shouldReopen) {
-          await this.notifyStoreUsers(db, storeId, existing.id, trigger.title, trigger.message);
+          await this.notifyStoreUsers(db, storeId, existing.id, trigger.type, trigger.title, trigger.message);
         }
       }
     }
@@ -398,6 +422,7 @@ export class AlertService {
     db: Prisma.TransactionClient | PrismaClient,
     storeId: number,
     alertId: number,
+    alertType: AlertType,
     title: string,
     message: string
   ) {
@@ -419,6 +444,20 @@ export class AlertService {
             isRead: false,
           })),
         });
+      }
+
+      // Send real-time Expo Push to logged-in Shop Owners for engine alerts
+      // (STOCKOUT & LOW_STOCK are already pushed immediately by BusinessSyncService.checkAndPushStockAlerts)
+      if (alertType !== 'STOCKOUT' && alertType !== 'LOW_STOCK' && process.env.NODE_ENV !== 'test') {
+        PushNotificationService.getInstance(this.prisma)
+          .sendToOwners(storeId, {
+            title,
+            body: message,
+            priority: 'high',
+            sound: 'default',
+            data: { type: 'STOCK_ALERT', alertType, alertId },
+          })
+          .catch(() => {});
       }
     } catch (err) {
       // Ignore notification dispatch error so alert creation is not blocked
@@ -641,17 +680,32 @@ export class AlertService {
     }
 
     const actorName = actor?.fullName || actor?.email || 'Nhân viên kho';
+    const ackTitle = `${actorName} đã xác nhận cảnh báo`;
+    const ackMessage = note ? `${alert.title}. Ghi chú: ${note}` : alert.title;
+
     await tx.notification.createMany({
       data: owners.map((owner) => ({
         storeId,
         userId: owner.id,
         type: 'alert_ack',
-        title: `${actorName} đã xác nhận cảnh báo`,
-        message: note ? `${alert.title}. Ghi chú: ${note}` : alert.title,
+        title: ackTitle,
+        message: ackMessage,
         entityType: 'ALERT',
         entityId: String(alert.id),
         isRead: false,
       })),
     });
+
+    if (process.env.NODE_ENV !== 'test') {
+      PushNotificationService.getInstance(this.prisma)
+        .sendToOwners(storeId, {
+          title: ackTitle,
+          body: ackMessage,
+          priority: 'high',
+          sound: 'default',
+          data: { type: 'ALERT_ACK', alertId: alert.id },
+        })
+        .catch(() => {});
+    }
   }
 }
