@@ -258,6 +258,24 @@ model PasswordResetToken {
   @@map("password_reset_tokens")
 }
 
+model RegistrationOtp {
+  id          Int       @id @default(autoincrement())
+  email       String    @db.VarChar(255)
+  otpHash     String    @db.VarChar(64)
+  fullName    String    @db.VarChar(255)
+  storeCode   String    @db.VarChar(50)
+  expiresAt   DateTime
+  sentAt      DateTime  @default(now())
+  attempts    Int       @default(0)
+  consumedAt  DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([email, expiresAt])
+  @@index([email, consumedAt])
+  @@map("registration_otps")
+}
+
 model Warehouse {
   id        Int      @id @default(autoincrement())
   storeId   Int
