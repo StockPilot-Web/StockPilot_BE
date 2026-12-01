@@ -196,7 +196,8 @@ export class AuthService {
     const passwordHash = await hashPassword(input.password);
 
     // Atomic Transaction: Create Store + Default Warehouse + Owner User + Initial AuthSession
-    return this.prisma.$transaction(async (tx) => {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
       if (input.otp) {
         const consumed = await tx.registrationOtp.updateMany({
           where: {
@@ -309,7 +310,13 @@ export class AuthService {
           refreshToken,
         },
       };
-    });
+      });
+    } catch (error: any) {
+      if (error?.code === 'P2002') {
+        throw new ConflictError('Email hoặc mã cửa hàng vừa được đăng ký bởi một yêu cầu khác. Vui lòng kiểm tra lại và đăng nhập.');
+      }
+      throw error;
+    }
   }
 
   private async assertSignupEnabled() {
