@@ -308,7 +308,10 @@ export class AuthService {
 
     if (!user) {
       await loginGuard.recordFailure(input.email, 'UNKNOWN_ACCOUNT', attempt);
-      throw new NotFoundError('Tài khoản chưa tồn tại');
+      // Keep the external response identical to wrong-password failures so
+      // callers cannot enumerate registered email addresses. The precise
+      // reason remains available in the internal login guard/audit record.
+      throw new UnauthenticatedError('Tài khoản hoặc mật khẩu không chính xác');
     }
 
     if (!user.isActive || (user.storeId && !user.store?.isActive)) {
