@@ -20,6 +20,8 @@ const stockItemInputSchema = z.object({
 
 export const createProductSchema = z.object({
   categoryId: z.number().int().optional(),
+  categoryCode: z.string().trim().min(1).optional(),
+  categoryName: z.string().trim().min(1).optional(),
   name: z.string().min(1, 'Tên sản phẩm không được để trống'),
   code: z.string().min(1, 'Mã sản phẩm không được để trống').regex(/^[A-Za-z0-9_-]+$/, 'Mã sản phẩm chỉ chứa ký tự chữ cái, số, gạch nối hoặc gạch dưới'),
   description: z.string().optional(),

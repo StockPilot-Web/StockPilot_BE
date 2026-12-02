@@ -121,12 +121,38 @@ export class ProductService {
       throw new ConflictError('Mã sản phẩm này đã tồn tại trong cửa hàng');
     }
 
-    if (input.categoryId) {
+    let resolvedCategoryId = input.categoryId;
+    if (resolvedCategoryId) {
       const category = await prisma.category.findFirst({
-        where: { id: input.categoryId, storeId },
+        where: { id: resolvedCategoryId, storeId },
       });
       if (!category) {
         throw new NotFoundError('Danh mục đã chọn không tồn tại');
+      }
+    } else if (input.categoryCode || input.categoryName) {
+      const codeCandidate = (input.categoryCode || input.categoryName || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '_');
+      const nameCandidate = (input.categoryName || input.categoryCode || '').trim();
+      const existingCat = await prisma.category.findFirst({
+        where: {
+          storeId,
+          OR: [
+            ...(codeCandidate ? [{ code: codeCandidate }] : []),
+            ...(nameCandidate ? [{ name: nameCandidate }] : []),
+          ],
+        },
+      });
+      if (existingCat) {
+        resolvedCategoryId = existingCat.id;
+      } else if (codeCandidate && nameCandidate) {
+        try {
+          const createdCat = await prisma.category.create({
+            data: { storeId, code: codeCandidate, name: nameCandidate },
+          });
+          resolvedCategoryId = createdCat.id;
+        } catch {
+          const fallbackCat = await prisma.category.findFirst({ where: { storeId, code: codeCandidate } });
+          if (fallbackCat) resolvedCategoryId = fallbackCat.id;
+        }
       }
     }
 
@@ -206,7 +232,7 @@ export class ProductService {
       const product = await tx.product.create({
         data: {
           storeId,
-          categoryId: input.categoryId,
+          categoryId: resolvedCategoryId,
           name: input.name.trim(),
           code: input.code.toUpperCase().trim(),
           description: input.description,
@@ -396,8 +422,52 @@ export class ProductService {
 
   async deleteProduct(storeId: number, id: number, userId?: number) {
     const existingProduct = await this.getProductById(storeId, id);
+    const stockItemIds = existingProduct.stockItems.map((si) => si.id);
+
+    const [orderItemCount, returnItemCount, stockTakeItemCount] = stockItemIds.length
+      ? await Promise.all([
+          prisma.orderItem.count({ where: { stockItemId: { in: stockItemIds } } }),
+          prisma.returnItem.count({ where: { stockItemId: { in: stockItemIds } } }),
+          prisma.stockTakeItem.count({ where: { stockItemId: { in: stockItemIds } } }),
+        ])
+      : [0, 0, 0];
+
+    const hasTransactionHistory = orderItemCount + returnItemCount + stockTakeItemCount > 0;
 
     return prisma.$transaction(async (tx) => {
+      if (!hasTransactionHistory) {
+        await AuditLogService.create(tx, {
+          storeId,
+          userId: userId ?? null,
+          action: 'PRODUCT_DELETED',
+          entityType: 'PRODUCT',
+          entityId: id,
+          beforeJson: {
+            id: existingProduct.id,
+            name: existingProduct.name,
+            isActive: existingProduct.isActive,
+          },
+          afterJson: {
+            id,
+            name: existingProduct.name,
+            hardDeleted: true,
+          },
+        });
+
+        if (stockItemIds.length > 0) {
+          await tx.alert.deleteMany({ where: { stockItemId: { in: stockItemIds }, storeId } });
+          await tx.pricingRecommendation.deleteMany({ where: { stockItemId: { in: stockItemIds }, storeId } });
+          await tx.priceHistory.deleteMany({ where: { stockItemId: { in: stockItemIds }, storeId } });
+          await tx.decisionSnapshot.deleteMany({ where: { stockItemId: { in: stockItemIds }, storeId } });
+          await tx.stockMovement.deleteMany({ where: { stockItemId: { in: stockItemIds }, storeId } });
+          await tx.inventoryBalance.deleteMany({ where: { stockItemId: { in: stockItemIds } } });
+          await tx.stockItem.deleteMany({ where: { id: { in: stockItemIds }, storeId } });
+        }
+
+        await tx.product.delete({ where: { id } });
+        return { ...existingProduct, hardDeleted: true };
+      }
+
       const updated = await tx.product.update({
         where: { id },
         data: { isActive: false },
