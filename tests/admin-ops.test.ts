@@ -146,12 +146,12 @@ describe('Login API integration (A1)', () => {
     );
   });
 
-  it('records UNKNOWN_ACCOUNT and reports that the account does not exist', async () => {
+    it('records UNKNOWN_ACCOUNT without revealing whether the account exists', async () => {
     const res = await request(app).post('/api/v1/auth/login').send({ email: 'ghost@nowhere.test', password: 'whatever123' });
-    expect(res.status).toBe(404);
+      expect(res.status).toBe(401);
     expect(res.body.error).toMatchObject({
-      code: 'NOT_FOUND',
-      message: 'Tài khoản chưa tồn tại',
+      code: 'UNAUTHENTICATED',
+      message: 'Tài khoản hoặc mật khẩu không chính xác',
     });
     const call = db.auditLog.create.mock.calls.find((c: any[]) => c[0].data.action === 'LOGIN_FAILED');
     expect(call[0].data.afterJson.reason).toBe('UNKNOWN_ACCOUNT');

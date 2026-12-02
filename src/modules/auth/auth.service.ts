@@ -23,9 +23,6 @@ import { sendPasswordResetOtpEmail, sendRegisterOtpEmail } from '../../common/se
 import { sendPasswordResetOtpSms } from '../../common/services/sms.service';
 import { TurnstileService } from '../../common/services/turnstile.service';
 
-// Store in-memory OTPs for registration verification (email -> { otp, expiresAt, sentAt, attempts })
-const registerOtpStore = new Map<string, { otp: string; expiresAt: Date; sentAt: number; attempts: number }>();
-
 export class AuthService {
   private prisma: PrismaClient;
 
@@ -73,14 +70,16 @@ export class AuthService {
     }
 
     // 3. Kiểm tra cooldown 60 giây nếu vừa gửi OTP cho email này (chống spam flooding)
-    const existingOtp = registerOtpStore.get(email);
+    const existingOtp = await this.prisma.registrationOtp.findFirst({
+      where: { email, consumedAt: null, expiresAt: { gt: new Date() } },
+      orderBy: { createdAt: 'desc' },
+    });
     if (
       existingOtp &&
-      existingOtp.expiresAt > new Date() &&
-      Date.now() - existingOtp.sentAt < 60_000 &&
+      Date.now() - existingOtp.sentAt.getTime() < 60_000 &&
       process.env.NODE_ENV !== 'test'
     ) {
-      const waitSeconds = Math.ceil((60_000 - (Date.now() - existingOtp.sentAt)) / 1000);
+      const waitSeconds = Math.ceil((60_000 - (Date.now() - existingOtp.sentAt.getTime())) / 1000);
       throw new ValidationError(`Vui lòng đợi ${waitSeconds} giây trước khi yêu cầu gửi lại mã OTP.`);
     }
 
@@ -88,8 +87,20 @@ export class AuthService {
     const otp = crypto.randomInt(100000, 1_000_000).toString();
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 phút
 
-    // Lưu vào bộ nhớ kèm thời gian gửi và khởi tạo số lần thử
-    registerOtpStore.set(email, { otp, expiresAt, sentAt: Date.now(), attempts: 0 });
+    // Persist only a hash and bind the attempt to the registration identity.
+    await this.prisma.registrationOtp.updateMany({
+      where: { email, consumedAt: null },
+      data: { consumedAt: new Date() },
+    });
+    await this.prisma.registrationOtp.create({
+      data: {
+        email,
+        otpHash: hashToken(otp),
+        fullName: input.fullName?.trim() || '',
+        storeCode: input.storeCode ? normalizeTenantCode(input.storeCode) : '',
+        expiresAt,
+      },
+    });
 
     // 4. Gửi email chứa mã OTP
     const emailResult = await sendRegisterOtpEmail({
@@ -129,27 +140,32 @@ export class AuthService {
     const email = input.email.toLowerCase().trim();
     await SignupEmailPolicyService.assertAllowed(email, this.prisma);
 
+    let registrationOtpId: number | null = null;
+
     // 1. Xác thực mã OTP đăng ký (bắt buộc trong production)
     if (input.otp) {
-      const stored = registerOtpStore.get(email);
-      if (!stored || stored.expiresAt < new Date()) {
-        registerOtpStore.delete(email);
+      const stored = await this.prisma.registrationOtp.findFirst({
+        where: { email, consumedAt: null, expiresAt: { gt: new Date() } },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (!stored) {
         throw new ValidationError('Mã OTP xác thực đã hết hạn hoặc không tồn tại. Vui lòng bấm gửi lại mã OTP');
       }
 
-      if (stored.otp !== input.otp.trim()) {
-        stored.attempts = (stored.attempts || 0) + 1;
-        if (stored.attempts >= 5) {
-          registerOtpStore.delete(email);
+      if (stored.otpHash !== hashToken(input.otp.trim()) || stored.fullName !== input.fullName.trim() || stored.storeCode !== normalizeTenantCode(input.storeCode)) {
+        const attempts = stored.attempts + 1;
+        await this.prisma.registrationOtp.update({ where: { id: stored.id }, data: { attempts } });
+        if (attempts >= 5) {
+          await this.prisma.registrationOtp.update({ where: { id: stored.id }, data: { consumedAt: new Date() } });
           throw new ValidationError(
             'Bạn đã nhập sai mã OTP quá 5 lần. Mã xác thực đã bị hủy để đảm bảo an toàn. Vui lòng bấm gửi lại mã OTP mới.'
           );
         }
         throw new ValidationError(
-          `Mã OTP xác thực không chính xác (còn ${5 - stored.attempts} lần thử). Vui lòng kiểm tra lại hộp thư email`
+          `Mã OTP xác thực không chính xác (còn ${5 - attempts} lần thử). Vui lòng kiểm tra lại hộp thư email`
         );
       }
-      registerOtpStore.delete(email);
+      registrationOtpId = stored.id;
     } else if (process.env.NODE_ENV === 'production') {
       throw new ValidationError('Mã OTP xác thực là bắt buộc');
     }
@@ -177,13 +193,23 @@ export class AuthService {
       throw new ConflictError('Mã cửa hàng (Store Code) đã tồn tại');
     }
 
-    // Xóa OTP sau khi kiểm tra hợp lệ
-    registerOtpStore.delete(email);
-
     const passwordHash = await hashPassword(input.password);
 
     // Atomic Transaction: Create Store + Default Warehouse + Owner User + Initial AuthSession
-    return this.prisma.$transaction(async (tx) => {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+      if (input.otp) {
+        const consumed = await tx.registrationOtp.updateMany({
+          where: {
+            id: registrationOtpId ?? -1,
+            consumedAt: null,
+          },
+          data: { consumedAt: new Date() },
+        });
+        if (consumed.count !== 1) {
+          throw new ValidationError('Mã OTP đã được sử dụng hoặc không còn hiệu lực. Vui lòng gửi mã mới');
+        }
+      }
       const store = await tx.store.create({
         data: {
           name: input.storeName.trim(),
@@ -284,7 +310,13 @@ export class AuthService {
           refreshToken,
         },
       };
-    });
+      });
+    } catch (error: any) {
+      if (error?.code === 'P2002') {
+        throw new ConflictError('Email hoặc mã cửa hàng vừa được đăng ký bởi một yêu cầu khác. Vui lòng kiểm tra lại và đăng nhập.');
+      }
+      throw error;
+    }
   }
 
   private async assertSignupEnabled() {
@@ -308,7 +340,10 @@ export class AuthService {
 
     if (!user) {
       await loginGuard.recordFailure(input.email, 'UNKNOWN_ACCOUNT', attempt);
-      throw new NotFoundError('Tài khoản chưa tồn tại');
+      // Keep the external response identical to wrong-password failures so
+      // callers cannot enumerate registered email addresses. The precise
+      // reason remains available in the internal login guard/audit record.
+      throw new UnauthenticatedError('Tài khoản hoặc mật khẩu không chính xác');
     }
 
     if (!user.isActive || (user.storeId && !user.store?.isActive)) {
