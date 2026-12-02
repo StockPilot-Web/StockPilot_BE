@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { ValidationError } from '../errors/app-error';
 
 /**
  * Minimal TOTP (RFC 6238 / HOTP RFC 4226, HMAC-SHA1, 6 digits, 30 s step) built on Node's crypto —
@@ -31,7 +32,7 @@ export function base32Decode(input: string): Buffer {
   const bytes: number[] = [];
   for (const char of clean) {
     const index = BASE32_ALPHABET.indexOf(char);
-    if (index === -1) throw new Error('INVALID_BASE32');
+    if (index === -1) throw new ValidationError('INVALID_BASE32');
     value = (value << 5) | index;
     bits += 5;
     if (bits >= 8) {

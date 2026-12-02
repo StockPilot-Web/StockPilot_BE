@@ -1,6 +1,7 @@
 import { Response } from 'express';
 import { prisma } from '../../config/db';
 import { NotFoundError, ForbiddenError, ValidationError } from '../../common/errors/app-error';
+import { logger } from '../../common/logger';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -73,10 +74,10 @@ function loadPersistedSessions() {
       }
     }
     if (loaded > 0) {
-      console.log(`[Scanner] Đã khôi phục ${loaded} phiên ghép nối từ file`);
+      logger.info('scanner_sessions_restored', { count: loaded });
     }
   } catch (err) {
-    console.warn('[Scanner] Không thể đọc file sessions:', err);
+    logger.warn('scanner_sessions_restore_failed', { error: err });
   }
 }
 

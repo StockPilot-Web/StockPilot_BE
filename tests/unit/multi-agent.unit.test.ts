@@ -1,7 +1,6 @@
 import { RouterAgent } from '../../src/modules/assistant/agents/router.agent';
 import { InventoryAgent } from '../../src/modules/assistant/agents/inventory.agent';
 import { PricingAgent } from '../../src/modules/assistant/agents/pricing.agent';
-import { SynthesizerAgent } from '../../src/modules/assistant/agents/synthesizer.agent';
 import { MultiAgentOrchestrator } from '../../src/modules/assistant/agents/multi-agent.orchestrator';
 
 describe('Multi-Agent System (Tier 1 AI)', () => {

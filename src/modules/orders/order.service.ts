@@ -488,7 +488,6 @@ export class OrderService {
     if (searchTerm && typeof searchTerm === 'string' && searchTerm.trim()) {
       const rawTerm = searchTerm.trim();
       const lower = rawTerm.toLowerCase();
-      const noDiacritics = lower.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd');
 
       // Strict keyword intents for Return and Cancel
       const isPureReturnSearch =

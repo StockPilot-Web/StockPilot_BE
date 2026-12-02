@@ -298,7 +298,7 @@ export class AiDecisionService {
     return { ...base, summary: ai.text, ...ai.meta };
   }
 
-  async getStoreContext(storeId: number, role: Role | undefined, targetStockItemId?: number) {
+  async getStoreContext(storeId: number, role: Role | undefined, _targetStockItemId?: number) {
     const canSeeFinancials = canViewFinancials(role);
     try {
       const [
@@ -962,7 +962,7 @@ export class AiDecisionService {
         : null;
     if (memoryHit) {
       const matchPct = Math.round(memoryHit.score * 100);
-      console.log(`[AI Memory HIT] Độ khớp: ${matchPct}% - Tiết kiệm 1 lượt gọi LLM API`);
+      logger.debug('ai_memory_hit', { matchPct });
       const interactionId = await this.record(storeId, userId, {
         model: 'StockPilot-Semantic-Cache',
         question: ask,
@@ -1140,7 +1140,7 @@ export class AiDecisionService {
       const fallbackHit = await aiMemoryService.findFallbackAnswer(question, 0.55);
       if (fallbackHit) {
         const matchPct = Math.round(fallbackHit.score * 100);
-        console.log(`[AI Memory Fallback HIT] Độ khớp: ${matchPct}% - Cứu cánh khi Gemini API chưa cấu hình/tắt`);
+        logger.debug('ai_memory_fallback_hit_disabled', { matchPct });
         const interactionId = await this.record(storeId, userId, {
           model: 'StockPilot-Semantic-Cache-Fallback',
           question,
@@ -1184,7 +1184,7 @@ export class AiDecisionService {
       const fallbackHit = await aiMemoryService.findFallbackAnswer(question, 0.55);
       if (fallbackHit) {
         const matchPct = Math.round(fallbackHit.score * 100);
-        console.log(`[AI Memory Fallback HIT] Độ khớp: ${matchPct}% - Cứu cánh khi Gemini API gặp lỗi (${reason})`);
+        logger.debug('ai_memory_fallback_hit_error', { matchPct, reason });
         const interactionId = await this.record(storeId, userId, {
           model: 'StockPilot-Semantic-Cache-Fallback',
           question,

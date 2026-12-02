@@ -9,7 +9,7 @@ import {
   hashToken,
   getRefreshTokenExpiry,
 } from '../../common/utils/jwt';
-import { ConflictError, ForbiddenError, NotFoundError, UnauthenticatedError, ValidationError } from '../../common/errors/app-error';
+import { ConflictError, ForbiddenError, UnauthenticatedError, ValidationError } from '../../common/errors/app-error';
 import { SystemSettingsService } from '../../common/services/system-settings.service';
 import { env } from '../../config/env';
 import { z } from 'zod';

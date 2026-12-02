@@ -8,7 +8,6 @@ export class InventoryAgent {
   public static analyze(ctx: AgentContext): SpecialistInsight {
     const raw = ctx.storeContext?.inventoryOverview?.warehouseKpis || {};
     const overview = ctx.storeContext?.inventoryOverview || {};
-    const alerts = ctx.storeContext?.activeAlerts || [];
 
     const totalPhysicalUnits = raw.totalPhysicalUnits ?? overview.totalPhysicalQuantityOnHand ?? 0;
     const totalProducts = raw.totalProducts ?? overview.totalProductsCount ?? 0;

@@ -1,6 +1,6 @@
 import { AuthService } from '../src/modules/auth/auth.service';
 import { prisma } from '../src/config/db';
-import { ConflictError, NotFoundError, UnauthenticatedError, ValidationError } from '../src/common/errors/app-error';
+import { ConflictError, UnauthenticatedError, ValidationError } from '../src/common/errors/app-error';
 import { generateRefreshToken } from '../src/common/utils/jwt';
 
 jest.mock('../src/config/db', () => ({

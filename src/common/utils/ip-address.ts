@@ -1,4 +1,5 @@
 import net from 'node:net';
+import { ValidationError } from '../errors/app-error';
 
 export type IpFamily = 'ipv4' | 'ipv6';
 
@@ -75,20 +76,20 @@ function expandIpv6(address: string): number[] {
 export function parseIpOrCidr(input: string): ParsedIpRange {
   const text = String(input ?? '').trim();
   const [rawAddress, rawPrefix, extra] = text.split('/');
-  if (extra !== undefined) throw new Error('Địa chỉ IP/CIDR không hợp lệ');
+  if (extra !== undefined) throw new ValidationError('Địa chỉ IP/CIDR không hợp lệ');
 
   const address = normalizeIp(rawAddress);
-  if (!address) throw new Error('Địa chỉ IP/CIDR không hợp lệ');
+  if (!address) throw new ValidationError('Địa chỉ IP/CIDR không hợp lệ');
   const family = ipFamily(address);
 
   let prefix = MAX_PREFIX[family];
   if (rawPrefix !== undefined) {
-    if (!/^\d{1,3}$/.test(rawPrefix)) throw new Error('Độ dài prefix CIDR không hợp lệ');
+    if (!/^\d{1,3}$/.test(rawPrefix)) throw new ValidationError('Độ dài prefix CIDR không hợp lệ');
     prefix = Number(rawPrefix);
-    if (prefix > MAX_PREFIX[family]) throw new Error('Độ dài prefix CIDR không hợp lệ');
+    if (prefix > MAX_PREFIX[family]) throw new ValidationError('Độ dài prefix CIDR không hợp lệ');
   }
   if (prefix < MIN_BLOCK_PREFIX[family]) {
-    throw new Error(`Dải IP quá rộng: tối thiểu /${MIN_BLOCK_PREFIX[family]} cho ${family === 'ipv4' ? 'IPv4' : 'IPv6'}`);
+    throw new ValidationError(`Dải IP quá rộng: tối thiểu /${MIN_BLOCK_PREFIX[family]} cho ${family === 'ipv4' ? 'IPv4' : 'IPv6'}`);
   }
 
   const network = prefix === MAX_PREFIX[family] ? address : networkAddress(address, prefix, family);

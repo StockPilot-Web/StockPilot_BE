@@ -10,6 +10,8 @@ import { DecisionEngineService } from './decision-engine.service';
 
 /** Snapshots older than this are pruned by the nightly job; active SKUs get a fresh one every night. */
 export const DECISION_SNAPSHOT_RETENTION_DAYS = 90;
+/** Registration OTPs expired longer than 1 day are pruned during nightly cleanup. */
+export const REGISTRATION_OTP_RETENTION_HOURS = 24;
 
 const NIGHTLY_LEASE = 'decision-nightly';
 const NIGHTLY_LEASE_TTL_MS = 2 * 60 * 60 * 1000;
@@ -26,6 +28,7 @@ export interface NightlyRunReport {
   failedSkus: number;
   expiredRecommendations: number;
   prunedSnapshots: number;
+  prunedExpiredOtps?: number;
   durationMs: number;
 }
 
@@ -149,6 +152,7 @@ export class DecisionJobsService {
 
     const expiredRecommendations = await this.expireOverdueRecommendations(now);
     const prunedSnapshots = await this.pruneSnapshots(now);
+    const prunedExpiredOtps = await this.pruneExpiredRegistrationOtps(now);
 
     return {
       businessDate,
@@ -157,6 +161,7 @@ export class DecisionJobsService {
       failedSkus,
       expiredRecommendations,
       prunedSnapshots,
+      prunedExpiredOtps,
       durationMs: Date.now() - startedAt,
     };
   }
@@ -181,6 +186,23 @@ export class DecisionJobsService {
       if (deleted < SNAPSHOT_PRUNE_CHUNK) {
         return total;
       }
+    }
+  }
+
+  /** Deletes registration OTP rows expired for more than 24 hours to prevent unbounded table growth. */
+  async pruneExpiredRegistrationOtps(now: Date = new Date()): Promise<number> {
+    if (!this.prisma.registrationOtp) {
+      return 0;
+    }
+    try {
+      const cutoff = new Date(now.getTime() - REGISTRATION_OTP_RETENTION_HOURS * 60 * 60 * 1000);
+      const result = await this.prisma.registrationOtp.deleteMany({
+        where: { expiresAt: { lt: cutoff } },
+      });
+      return result.count;
+    } catch (error) {
+      logger.warn('registration_otp_prune_failed', { error });
+      return 0;
     }
   }
 
