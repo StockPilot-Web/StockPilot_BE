@@ -548,10 +548,9 @@ const isLiveDb = Boolean(rawDbUrl && isSafeTestDatabase(rawDbUrl));
       expect(balance?.quantity).toBe(99);
     });
 
-    it('records a paid webhook as PAID for reconciliation when stock ran out after the QR was created', async () => {
-      const fixture = await createStoreWithPayosFixture('PaidNoStock');
+    async function createPendingPayosOrder(prefix: string) {
+      const fixture = await createStoreWithPayosFixture(prefix);
       const orderCode = await service.generateUniqueOrderCode(fixture.store.id);
-
       const order = await prisma.order.create({
         data: {
           storeId: fixture.store.id,
@@ -587,12 +586,26 @@ const isLiveDb = Boolean(rawDbUrl && isSafeTestDatabase(rawDbUrl));
           },
         },
       });
+      const balanceWhere = {
+        warehouseId_stockItemId: { warehouseId: fixture.warehouse.id, stockItemId: fixture.stockItem.id },
+      };
+      return { fixture, orderCode, order, balanceWhere };
+    }
+
+    // Paid but not deducted: payment PAID + reconciliationRequired, order stays DRAFT (CONFIRMED would mean stock was deducted).
+    async function expectPaidAwaitingReconciliation(orderId: number) {
+      const payment = await prisma.payment.findFirst({ where: { orderId } });
+      expect(payment?.status).toBe(PaymentStatus.PAID);
+      expect((payment?.metadataJson as any)?.reconciliationRequired).toBe(true);
+      const savedOrder = await prisma.order.findUnique({ where: { id: orderId } });
+      expect(savedOrder?.status).toBe('DRAFT');
+    }
+
+    it('webhook: records payment as PAID for reconciliation when stock ran out after the QR was created', async () => {
+      const { orderCode, order, balanceWhere } = await createPendingPayosOrder('PaidNoStock');
 
       // Another cashier sold the last units while the customer was scanning the QR.
-      await prisma.inventoryBalance.update({
-        where: { warehouseId_stockItemId: { warehouseId: fixture.warehouse.id, stockItemId: fixture.stockItem.id } },
-        data: { quantity: 0 },
-      });
+      await prisma.inventoryBalance.update({ where: balanceWhere, data: { quantity: 0 } });
 
       const data = { orderCode, amount: 50000, code: '00', desc: 'success' };
       const signature = crypto
@@ -600,18 +613,28 @@ const isLiveDb = Boolean(rawDbUrl && isSafeTestDatabase(rawDbUrl));
         .update(`amount=50000&code=00&desc=success&orderCode=${orderCode}`)
         .digest('hex');
 
-      const res = await service.handleWebhook({ data, signature });
-      expect(res.success).toBe(true);
+      expect((await service.handleWebhook({ data, signature })).success).toBe(true);
+      await expectPaidAwaitingReconciliation(order.id);
 
-      const payment = await prisma.payment.findFirst({ where: { orderId: order.id } });
-      expect(payment?.status).toBe(PaymentStatus.PAID);
-      expect((payment?.metadataJson as any)?.reconciliationRequired).toBe(true);
-      const savedOrder = await prisma.order.findUnique({ where: { id: order.id } });
-      expect(savedOrder?.status).toBe('CONFIRMED');
-      const balance = await prisma.inventoryBalance.findUnique({
-        where: { warehouseId_stockItemId: { warehouseId: fixture.warehouse.id, stockItemId: fixture.stockItem.id } },
-      });
-      expect(balance?.quantity).toBe(0);
+      // PayOS retry of the same webhook must succeed without changing anything.
+      expect((await service.handleWebhook({ data, signature })).success).toBe(true);
+      await expectPaidAwaitingReconciliation(order.id);
+      expect((await prisma.inventoryBalance.findUnique({ where: balanceWhere }))?.quantity).toBe(0);
+    });
+
+    it('polling: records payment as PAID for reconciliation when the product was deactivated after the QR was created', async () => {
+      const { fixture, orderCode, order, balanceWhere } = await createPendingPayosOrder('PaidInactive');
+      await prisma.stockItem.update({ where: { id: fixture.stockItem.id }, data: { isActive: false } });
+
+      const mockPayosClient = {
+        paymentRequests: { get: jest.fn<any>().mockResolvedValue({ orderCode, amount: 50000, status: 'PAID' }) },
+      };
+      const pollingService = new PosPayosService(prisma, () => mockPayosClient);
+
+      const res = await pollingService.checkPaymentStatus(fixture.store.id, orderCode);
+      expect(res.isPaid).toBe(true);
+      await expectPaidAwaitingReconciliation(order.id);
+      expect((await prisma.inventoryBalance.findUnique({ where: balanceWhere }))?.quantity).toBe(100);
     });
   });
 

@@ -679,23 +679,25 @@ export class PosPayosService {
         await tx.order.update({ where: { id: order.id }, data: { status: 'FULFILLED', fulfilledAt: now } });
       });
     } catch (transErr: any) {
-      if (transErr instanceof InsufficientStockError) {
-        // Tiền đã vào tài khoản: vẫn ghi PAID, giữ đơn CONFIRMED (chưa trừ kho) để chủ cửa hàng đối soát tồn kho.
-        await this.db.$transaction([
-          this.db.payment.updateMany({
-            where: { id: payment.id, status: PaymentStatus.PENDING },
-            data: {
-              status: PaymentStatus.PAID,
-              paidAt: now,
-              metadataJson: { ...(metadata || {}), reconciliationRequired: true, lastError: transErr.message },
-            },
-          }),
-          this.db.order.updateMany({
-            where: { id: order.id, status: 'DRAFT' },
-            data: { status: 'CONFIRMED', confirmedAt: now },
-          }),
-        ]);
-        console.error(`[PayOS] Đơn ${order.orderNumber} đã thanh toán nhưng thiếu tồn kho, cần đối soát:`, transErr.message);
+      // Lỗi xuất kho (hết hàng, sản phẩm ngừng bán hoặc bị xóa sau khi tạo QR) trong khi tiền đã vào tài khoản:
+      // vẫn ghi PAID để PayOS ngừng retry, nhưng để đơn ở DRAFT vì CONFIRMED nghĩa là đã trừ kho
+      // (cancelOrder sẽ hoàn kho cho CONFIRMED). Chủ cửa hàng xác nhận đơn sau khi bổ sung hàng.
+      if (
+        transErr instanceof InsufficientStockError ||
+        transErr instanceof ValidationError ||
+        transErr instanceof NotFoundError
+      ) {
+        const marked = await this.db.payment.updateMany({
+          where: { id: payment.id, storeId, status: PaymentStatus.PENDING },
+          data: {
+            status: PaymentStatus.PAID,
+            paidAt: now,
+            metadataJson: { ...(metadata || {}), reconciliationRequired: true, lastError: transErr.message },
+          },
+        });
+        if (marked.count > 0) {
+          console.error(`[PayOS] Đơn ${order.orderNumber} đã thanh toán nhưng chưa xuất kho được, cần đối soát:`, transErr.message);
+        }
         return;
       }
       // Rethrow real failures so PayOS retries the webhook instead of treating an unsettled order as done.
