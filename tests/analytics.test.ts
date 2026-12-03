@@ -7,7 +7,7 @@ jest.mock('../src/config/db', () => ({
     returnOrder: { aggregate: jest.fn(), findMany: jest.fn() },
     inventoryBalance: { findMany: jest.fn() },
     orderItem: { groupBy: jest.fn() },
-    historicalSale: { groupBy: jest.fn() },
+    historicalSale: { groupBy: jest.fn(), findMany: jest.fn() },
   },
 }));
 
@@ -16,6 +16,7 @@ describe('AnalyticsService - Dashboard Metrics Calculation', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    (prisma.historicalSale.findMany as jest.Mock).mockResolvedValue([]);
     analyticsService = new AnalyticsService();
   });
 
@@ -82,5 +83,40 @@ describe('AnalyticsService - Dashboard Metrics Calculation', () => {
     expect(Object.keys(slow)).toEqual(['SP3', 'SP4']);
     expect(slow.SP3).toMatchObject({ daysNoSale: 40, neverSold: false });
     expect(slow.SP4).toMatchObject({ daysNoSale: 10, neverSold: true, lastSoldAt: null });
+  });
+  it('tính lịch sử bán hàng nhập từ file vào báo cáo tháng trước (gom theo mã hóa đơn, không có đơn POS)', async () => {
+    const vnNow = new Date(Date.now() + 7 * 3600000);
+    // 10:00 VN on the 5th of last month
+    const soldAt = new Date(Date.UTC(vnNow.getUTCFullYear(), vnNow.getUTCMonth() - 1, 5, 3, 0, 0));
+    const milk = { id: 7, sku: 'SP007', name: 'Sữa', costPrice: 9000, product: { category: { name: 'Đồ uống' } } };
+    const history = [
+      { id: 1, storeId: 1, stockItemId: 7, externalSku: 'SP007', quantity: 2, totalAmount: 30000, costPriceSnapshot: 10000, soldAt, source: 'CSV', externalOrderId: 'HD1', stockItem: milk },
+      { id: 2, storeId: 1, stockItemId: 7, externalSku: 'SP007', quantity: 1, totalAmount: 15000, costPriceSnapshot: null, soldAt, source: 'CSV', externalOrderId: 'HD1', stockItem: milk },
+      { id: 3, storeId: 1, stockItemId: null, externalSku: 'SP999', quantity: 1, totalAmount: 5000, costPriceSnapshot: null, soldAt, source: 'CSV', externalOrderId: 'HD2', stockItem: null },
+    ];
+    (prisma.historicalSale.findMany as jest.Mock).mockImplementation(async (args: any) =>
+      history.filter((row) => row.soldAt >= args.where.soldAt.gte && row.soldAt <= args.where.soldAt.lte)
+    );
+    (prisma.order.findMany as jest.Mock).mockResolvedValue([]);
+    (prisma.returnOrder.aggregate as jest.Mock).mockResolvedValue({ _count: { id: 0 }, _sum: { totalRefundAmount: 0 } });
+    (prisma.inventoryBalance.findMany as jest.Mock).mockResolvedValue([]);
+
+    const result: any = await analyticsService.getDashboardMetrics(1, { timeRange: 'last_month' });
+
+    expect(result.grossRevenue).toBe(50000);
+    expect(result.orderCount).toBe(2); // HD1 (2 rows) + HD2
+    expect(result.totalUnitsSold).toBe(4);
+    expect(result.cogs).toBe(2 * 10000 + 1 * 9000); // missing snapshot -> current cost; unknown SKU -> 0
+    expect(result.topSellers).toEqual([expect.objectContaining({ id: 7, sku: 'SP007', sold: 3, revenue: 45000 })]);
+    const lastMonth = result.monthlyRevenue[result.monthlyRevenue.length - 2];
+    expect(lastMonth).toMatchObject({ revenue: 50000, orderCount: 2 });
+    expect(result.monthlyRevenue[result.monthlyRevenue.length - 1]).toMatchObject({ revenue: 0, orderCount: 0 });
+    expect(prisma.historicalSale.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ storeId: 1 }) }));
+    // Daily buckets cover the whole calendar month and the sale lands on the 5th (VN date).
+    const daysInLastMonth = new Date(Date.UTC(vnNow.getUTCFullYear(), vnNow.getUTCMonth(), 0)).getUTCDate();
+    expect(result.chartSeries).toHaveLength(daysInLastMonth);
+    expect(result.chartSeries[0].date.endsWith('-01')).toBe(true);
+    expect(result.chartSeries[4]).toMatchObject({ revenue: 50000, orderCount: 2 });
+    expect(result.chartSeries.reduce((sum: number, d: any) => sum + d.revenue, 0)).toBe(50000);
   });
 });

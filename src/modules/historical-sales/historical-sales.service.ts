@@ -250,6 +250,20 @@ export class HistoricalSalesService {
         data: { status: 'COMMITTING' },
       });
 
+      // Re-check the POS cutoff: a first POS sale may have happened after the preview, and history
+      // overlapping it would be counted twice in reports.
+      const firstNativeSale = await tx.order.findFirst({
+        where: { storeId, status: 'FULFILLED', fulfilledAt: { not: null } },
+        orderBy: { fulfilledAt: 'asc' },
+        select: { fulfilledAt: true },
+      });
+      const cutoff = firstNativeSale?.fulfilledAt;
+      if (cutoff && itemsToInsert.some((item) => new Date((item.resultJson as { soldAt: string }).soldAt) >= cutoff)) {
+        throw new ValidationError(
+          `HISTORICAL_SALE_OVERLAPS_NATIVE_PERIOD: Cửa hàng đã có đơn bán trên StockPilot từ ${cutoff.toISOString()}. Vui lòng kiểm tra lại file`
+        );
+      }
+
       const currentSkus = Array.from(new Set(itemsToInsert.map((item) => item.sku.trim())));
       const currentStockItems = (await tx.stockItem.findMany({
         where: { storeId, sku: { in: currentSkus } },
@@ -269,7 +283,8 @@ export class HistoricalSalesService {
           source: string;
         };
 
-        const resolvedStockItemId = currentSkuMap.get(item.sku.trim().toLowerCase()) ?? item.stockItemId;
+        // Current catalog only: a SKU deleted since the preview becomes an unmatched row (relinked later).
+        const resolvedStockItemId = currentSkuMap.get(item.sku.trim().toLowerCase()) ?? null;
         if (typeof resolvedStockItemId === 'number') {
           committedStockItemIds.add(resolvedStockItemId);
         }
@@ -420,7 +435,7 @@ export class HistoricalSalesService {
           data: { stockItemId },
         });
       }
-    });
+    }, { timeout: 30_000 });
 
     // reduce, not Math.min(...rows): a large backlog would overflow the argument limit.
     const times = Array.from(rowsByStockItem.values()).flat().map((row) => row.soldAt.getTime());

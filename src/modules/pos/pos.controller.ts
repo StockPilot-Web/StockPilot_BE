@@ -14,7 +14,8 @@ export class PosController {
         req.user!.storeId!,
         req.user!.userId,
         req.body,
-        (req as any).idempotencyContext?.effectKey
+        (req as any).idempotencyContext?.effectKey,
+        req.user!.role
       );
 
       return res.status(201).json({

@@ -164,7 +164,10 @@ export class StockLedgerService {
       if (!stockItem) {
         throw new NotFoundError(`Sản phẩm/Mã SP ID ${item.stockItemId} không tồn tại trong cửa hàng`);
       }
-      if (stockItem.isActive === false || stockItem.product?.isActive === false) {
+      // Goods coming back from a sale (return / canceled order) must be restocked even if the product
+      // was discontinued since; only new inflow into a discontinued product is blocked.
+      const isReturnOfSoldGoods = movementType === 'RETURN_RESTOCK' || movementType === 'ORDER_CANCEL_RESTOCK';
+      if (!isReturnOfSoldGoods && (stockItem.isActive === false || stockItem.product?.isActive === false)) {
         throw new ValidationError(
           `Sản phẩm "${stockItem.name || stockItem.sku}" (${stockItem.sku}) đã ngừng bán. Vui lòng mở bán lại để nhập kho.`
         );

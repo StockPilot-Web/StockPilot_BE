@@ -216,7 +216,7 @@ const isLiveDb = Boolean(rawDbUrl && isSafeTestDatabase(rawDbUrl));
     const rec = await createPendingRecommendation(store.id, stockItem.id);
 
     await expect(pricingService.modifyRecommendation(store.id, user.id, rec.id, 120000, true)).rejects.toThrow(
-      'minimum margin floor'
+      'thấp hơn giá sàn'
     );
 
     const unchanged = await prisma.stockItem.findUniqueOrThrow({ where: { id: stockItem.id } });
