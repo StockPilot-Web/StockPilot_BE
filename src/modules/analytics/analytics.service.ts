@@ -51,6 +51,48 @@ export class AnalyticsService {
     return Array.from(orders.values());
   }
 
+  /**
+   * Sales, refunds and order counts per VN calendar month (YYYY-MM) since `from`, in three grouped
+   * queries. Imported history counts one order per invoice code per VN day, like loadHistoricalOrders.
+   */
+  private async loadMonthlyTotals(storeId: number, from: Date) {
+    const totals = new Map<string, { sales: number; refunds: number; orders: number }>();
+    if (!prisma.$queryRaw) return totals;
+    const [orderRows, historyRows, refundRows] = await Promise.all([
+      prisma.$queryRaw<Array<{ ym: string; amount: unknown; cnt: unknown }>>`
+        SELECT DATE_FORMAT(DATE_ADD(fulfilledAt, INTERVAL 7 HOUR), '%Y-%m') AS ym,
+               SUM(totalAmount) AS amount, COUNT(*) AS cnt
+        FROM orders
+        WHERE storeId = ${storeId} AND status = 'FULFILLED' AND fulfilledAt >= ${from}
+        GROUP BY ym`,
+      prisma.$queryRaw<Array<{ ym: string; amount: unknown; cnt: unknown }>>`
+        SELECT DATE_FORMAT(DATE_ADD(soldAt, INTERVAL 7 HOUR), '%Y-%m') AS ym,
+               SUM(totalAmount) AS amount,
+               COUNT(DISTINCT CASE WHEN externalOrderId IS NULL THEN CONCAT('row:', id)
+                 ELSE CONCAT(source, ':', externalOrderId, ':', DATE(DATE_ADD(soldAt, INTERVAL 7 HOUR))) END) AS cnt
+        FROM historical_sales
+        WHERE storeId = ${storeId} AND soldAt >= ${from}
+        GROUP BY ym`,
+      prisma.$queryRaw<Array<{ ym: string; amount: unknown }>>`
+        SELECT DATE_FORMAT(DATE_ADD(createdAt, INTERVAL 7 HOUR), '%Y-%m') AS ym, SUM(totalRefundAmount) AS amount
+        FROM return_orders
+        WHERE storeId = ${storeId} AND status = 'COMPLETED' AND createdAt >= ${from}
+        GROUP BY ym`,
+    ]);
+    const entry = (ym: string) => {
+      const e = totals.get(ym) ?? { sales: 0, refunds: 0, orders: 0 };
+      totals.set(ym, e);
+      return e;
+    };
+    for (const r of [...(orderRows ?? []), ...(historyRows ?? [])]) {
+      const e = entry(r.ym);
+      e.sales += toNumber(r.amount as any);
+      e.orders += Number(r.cnt ?? 0);
+    }
+    for (const r of refundRows ?? []) entry(r.ym).refunds += toNumber(r.amount as any);
+    return totals;
+  }
+
   private parseDateRange(query: AnalyticsQueryOptions = {}) {
     const now = new Date();
     const vnNow = new Date(now.getTime() + 7 * 3600000);
@@ -125,70 +167,65 @@ export class AnalyticsService {
   async getDashboardMetrics(storeId: number, options: AnalyticsQueryOptions = {}) {
     const { startDate, endDate, prevStartDate, prevEndDate, range } = this.parseDateRange(options);
 
-    // 1. Current period orders — filter by fulfilledAt (actual sale date)
-    const posOrders = await prisma.order.findMany({
-      where: {
-        storeId,
-        status: 'FULFILLED',
-        fulfilledAt: { gte: startDate, lte: endDate },
-      },
-      include: {
-        items: {
-          include: {
-            stockItem: {
-              include: {
-                product: {
-                  include: {
-                    category: true,
+    // 1-3. Current/previous period sales and refunds: independent reads, run together.
+    const [posOrders, currentHistory, prevPosOrders, prevHistory, currentReturns, prevReturns] = await Promise.all([
+      // Current period orders — filter by fulfilledAt (actual sale date)
+      prisma.order.findMany({
+        where: {
+          storeId,
+          status: 'FULFILLED',
+          fulfilledAt: { gte: startDate, lte: endDate },
+        },
+        include: {
+          items: {
+            include: {
+              stockItem: {
+                include: {
+                  product: {
+                    include: {
+                      category: true,
+                    },
                   },
                 },
               },
             },
           },
         },
-      },
-    });
+      }),
+      this.loadHistoricalOrders(storeId, startDate, endDate),
+      // Previous period orders (for growth comparison)
+      prisma.order.findMany({
+        where: {
+          storeId,
+          status: 'FULFILLED',
+          fulfilledAt: { gte: prevStartDate, lte: prevEndDate },
+        },
+        include: {
+          items: true,
+        },
+      }),
+      this.loadHistoricalOrders(storeId, prevStartDate, prevEndDate),
+      prisma.returnOrder.aggregate({
+        where: {
+          storeId,
+          status: 'COMPLETED',
+          createdAt: { gte: startDate, lte: endDate },
+        },
+        _sum: { totalRefundAmount: true },
+        _count: { id: true },
+      }),
+      prisma.returnOrder.aggregate({
+        where: {
+          storeId,
+          status: 'COMPLETED',
+          createdAt: { gte: prevStartDate, lte: prevEndDate },
+        },
+        _sum: { totalRefundAmount: true },
+      }),
+    ]);
 
-    const currentOrders = [
-      ...(posOrders ?? []),
-      ...(await this.loadHistoricalOrders(storeId, startDate, endDate)),
-    ] as typeof posOrders;
-
-    // 2. Previous period orders (for growth comparison)
-    const prevPosOrders = await prisma.order.findMany({
-      where: {
-        storeId,
-        status: 'FULFILLED',
-        fulfilledAt: { gte: prevStartDate, lte: prevEndDate },
-      },
-      include: {
-        items: true,
-      },
-    });
-    const prevOrders = [
-      ...(prevPosOrders ?? []),
-      ...(await this.loadHistoricalOrders(storeId, prevStartDate, prevEndDate)),
-    ] as typeof prevPosOrders;
-
-    // 3. Current period returns / refunds
-    const currentReturns = await prisma.returnOrder.aggregate({
-      where: {
-        storeId,
-        status: 'COMPLETED',
-        createdAt: { gte: startDate, lte: endDate },
-      },
-      _sum: { totalRefundAmount: true },
-      _count: { id: true },
-    });
-
-    const prevReturns = await prisma.returnOrder.aggregate({
-      where: {
-        storeId,
-        status: 'COMPLETED',
-        createdAt: { gte: prevStartDate, lte: prevEndDate },
-      },
-      _sum: { totalRefundAmount: true },
-    });
+    const currentOrders = [...(posOrders ?? []), ...currentHistory] as typeof posOrders;
+    const prevOrders = [...(prevPosOrders ?? []), ...prevHistory] as typeof prevPosOrders;
 
     // Compute financial aggregates for current period
     const safeOrders = Array.isArray(currentOrders) ? currentOrders : [];
@@ -521,100 +558,46 @@ export class AnalyticsService {
       }
     }
 
-    // 6-month monthlyRevenue trend for dashboard C2 chart (VN Timezone UTC+7)
-    const monthlyRevenue: Array<{ month: string; ym: string; label: string; revenue: number; orderCount: number }> = [];
+    // Monthly sales per VN calendar month (POS + imported history - refunds), aggregated in SQL: three
+    // grouped queries feed both the 6-month trend and the per-year table (up to 10 years).
     const nowVn = new Date(Date.now() + 7 * 3600000);
     const currYear = nowVn.getUTCFullYear();
     const currMonth = nowVn.getUTCMonth();
-    for (let i = 5; i >= 0; i--) {
-      const targetMonthDate = new Date(Date.UTC(currYear, currMonth - i, 1));
-      const mYear = targetMonthDate.getUTCFullYear();
-      const mMonth = targetMonthDate.getUTCMonth();
-      const mNum = mMonth + 1;
-      const ym = `${mYear}-${String(mNum).padStart(2, '0')}`;
-      const mStart = new Date(Date.UTC(mYear, mMonth, 1, -7, 0, 0, 0));
-      const mEnd = new Date(Date.UTC(mYear, mMonth + 1, 0, 16, 59, 59, 999));
+    const monthly = await this.loadMonthlyTotals(storeId, new Date(Date.UTC(currYear - 9, 0, 1, -7, 0, 0, 0)));
 
-      const mOrders = await prisma.order.findMany({
-        where: {
-          storeId,
-          status: 'FULFILLED',
-          fulfilledAt: { gte: mStart, lte: mEnd },
-        },
-        select: { totalAmount: true },
-      });
-      const [mHistory, mRefunds] = await Promise.all([
-        this.loadHistoricalOrders(storeId, mStart, mEnd, false),
-        prisma.returnOrder.aggregate({
-          where: { storeId, status: 'COMPLETED', createdAt: { gte: mStart, lte: mEnd } },
-          _sum: { totalRefundAmount: true },
-        }),
-      ]);
-      // Net revenue, same definition as the Revenue card: sales minus refunds of the month.
-      const mRev = Math.max(
-        0,
-        [...(mOrders ?? []), ...mHistory].reduce((sum, o) => sum + toNumber(o.totalAmount), 0) -
-          toNumber(mRefunds?._sum?.totalRefundAmount || 0)
-      );
+    const monthlyRevenue: Array<{ month: string; ym: string; label: string; revenue: number; orderCount: number }> = [];
+    for (let i = 5; i >= 0; i--) {
+      const target = new Date(Date.UTC(currYear, currMonth - i, 1));
+      const mYear = target.getUTCFullYear();
+      const mNum = target.getUTCMonth() + 1;
+      const ym = `${mYear}-${String(mNum).padStart(2, '0')}`;
+      const m = monthly.get(ym);
       monthlyRevenue.push({
         month: `T${mNum}`,
         ym,
         label: `Tháng ${mNum}/${mYear}`,
-        revenue: mRev,
-        orderCount: (mOrders ?? []).length + mHistory.length,
+        // Net revenue, same definition as the Revenue card: sales minus refunds of the month.
+        revenue: m ? Math.max(0, m.sales - m.refunds) : 0,
+        orderCount: m?.orders ?? 0,
       });
     }
 
-    // Net revenue per VN calendar year since the store's first sale (POS or imported history), so owners
-    // can compare many years. Capped at 10 years.
+    // Net revenue per VN calendar year since the first year with sales, so owners can compare years.
+    const yearTotals = new Map<number, { sales: number; refunds: number; orders: number }>();
+    monthly.forEach((m, ym) => {
+      const y = Number(ym.slice(0, 4));
+      const t = yearTotals.get(y) ?? { sales: 0, refunds: 0, orders: 0 };
+      t.sales += m.sales;
+      t.refunds += m.refunds;
+      t.orders += m.orders;
+      yearTotals.set(y, t);
+    });
+    const yearsWithSales = [...yearTotals.entries()].filter(([, t]) => t.sales > 0 || t.orders > 0).map(([y]) => y);
     const yearlyRevenue: Array<{ year: number; revenue: number; orderCount: number }> = [];
-    const [firstOrder, firstHistory] = await Promise.all([
-      prisma.order.findFirst
-        ? prisma.order.findFirst({
-            where: { storeId, status: 'FULFILLED', fulfilledAt: { not: null } },
-            orderBy: { fulfilledAt: 'asc' },
-            select: { fulfilledAt: true },
-          })
-        : Promise.resolve(null),
-      prisma.historicalSale?.findFirst
-        ? prisma.historicalSale.findFirst({ where: { storeId }, orderBy: { soldAt: 'asc' }, select: { soldAt: true } })
-        : Promise.resolve(null),
-    ]);
-    const firstSaleTimes = [firstOrder?.fulfilledAt, firstHistory?.soldAt]
-      .filter((d): d is Date => d instanceof Date)
-      .map((d) => d.getTime());
-    if (firstSaleTimes.length > 0) {
-      const firstYear = Math.max(currYear - 9, new Date(Math.min(...firstSaleTimes) + 7 * 3600000).getUTCFullYear());
-      for (let y = firstYear; y <= currYear; y++) {
-        const yStart = new Date(Date.UTC(y, 0, 1, -7, 0, 0, 0));
-        const yEnd = new Date(Date.UTC(y, 11, 31, 16, 59, 59, 999));
-        const [posAgg, refundAgg, history] = await Promise.all([
-          prisma.order.aggregate({
-            where: { storeId, status: 'FULFILLED', fulfilledAt: { gte: yStart, lte: yEnd } },
-            _sum: { totalAmount: true },
-            _count: { id: true },
-          }),
-          prisma.returnOrder.aggregate({
-            where: { storeId, status: 'COMPLETED', createdAt: { gte: yStart, lte: yEnd } },
-            _sum: { totalRefundAmount: true },
-          }),
-          prisma.historicalSale.findMany({
-            where: { storeId, soldAt: { gte: yStart, lte: yEnd } },
-            select: { id: true, source: true, externalOrderId: true, totalAmount: true, soldAt: true },
-          }),
-        ]);
-        const invoices = new Set(
-          (history ?? []).map((r) =>
-            r.externalOrderId ? `${r.source}:${r.externalOrderId}:${toBusinessDateKey(r.soldAt)}` : `row:${r.id}`
-          )
-        );
-        const gross =
-          toNumber(posAgg?._sum?.totalAmount || 0) + (history ?? []).reduce((sum, r) => sum + toNumber(r.totalAmount), 0);
-        yearlyRevenue.push({
-          year: y,
-          revenue: Math.max(0, gross - toNumber(refundAgg?._sum?.totalRefundAmount || 0)),
-          orderCount: (posAgg?._count?.id ?? 0) + invoices.size,
-        });
+    if (yearsWithSales.length > 0) {
+      for (let y = Math.min(...yearsWithSales); y <= currYear; y++) {
+        const t = yearTotals.get(y) ?? { sales: 0, refunds: 0, orders: 0 };
+        yearlyRevenue.push({ year: y, revenue: Math.max(0, t.sales - t.refunds), orderCount: t.orders });
       }
     }
 
