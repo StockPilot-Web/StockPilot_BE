@@ -11,13 +11,13 @@ import { prisma } from '../src/config/db';
 jest.mock('../src/config/db', () => ({
   prisma: {
     stockItem: { findMany: jest.fn(), findUnique: jest.fn(), findFirst: jest.fn(), update: jest.fn() },
-    historicalSale: { findMany: jest.fn(), findFirst: jest.fn(), createMany: jest.fn(), count: jest.fn() },
+    historicalSale: { findMany: jest.fn(), findFirst: jest.fn(), createMany: jest.fn(), updateMany: jest.fn(), count: jest.fn() },
     order: { findFirst: jest.fn() },
     importJob: { create: jest.fn(), findUnique: jest.fn(), update: jest.fn() },
     importJobItem: { updateMany: jest.fn() },
     orderItem: { findMany: jest.fn(), findFirst: jest.fn() },
     returnItem: { findMany: jest.fn() },
-    dailySalesSummary: { deleteMany: jest.fn(), findMany: jest.fn(), upsert: jest.fn() },
+    dailySalesSummary: { deleteMany: jest.fn(), findMany: jest.fn(), createMany: jest.fn() },
     engineConfig: { findUnique: jest.fn(), upsert: jest.fn() },
     alert: { findUnique: jest.fn(), findFirst: jest.fn(), create: jest.fn(), update: jest.fn(), updateMany: jest.fn(), findMany: jest.fn(), count: jest.fn() },
     pricingRecommendation: { findFirst: jest.fn(), findUnique: jest.fn(), create: jest.fn(), update: jest.fn(), findMany: jest.fn(), count: jest.fn() },
@@ -214,6 +214,25 @@ describe('Decision Engine & Historical Sales Pipeline Integration', () => {
       expect(preview.warningRows).toBe(1);
     });
 
+    it('relinks unmatched historical rows after their SKU is imported', async () => {
+      (prisma.stockItem.findMany as jest.Mock).mockResolvedValue([{ id: 10, sku: 'SKU-A' }]);
+      (prisma.historicalSale.findMany as jest.Mock).mockResolvedValue([
+        { id: 501, externalSku: 'sku-a', soldAt: new Date('2026-05-01') },
+        { id: 502, externalSku: 'SKU-UNKNOWN', soldAt: new Date('2026-05-02') },
+      ]);
+      (prisma.historicalSale.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
+
+      const result = await historicalSalesService.relinkUnmatchedHistoricalSales(1, [10]);
+
+      expect(result).toMatchObject({ relinkedCount: 1, stockItemIds: [10] });
+      expect(result.from).toEqual(new Date('2026-05-01'));
+      expect(result.to).toEqual(new Date('2026-05-01'));
+      expect(prisma.historicalSale.updateMany).toHaveBeenCalledWith({
+        where: { storeId: 1, stockItemId: null, id: { in: [501] } },
+        data: { stockItemId: 10 },
+      });
+    });
+
     it('carries normalized historical cost from preview resultJson to commit', async () => {
       (prisma.stockItem.findMany as jest.Mock).mockResolvedValue([
         { id: 10, sku: 'SKU-A', name: 'Product A' },
@@ -342,17 +361,17 @@ describe('Decision Engine & Historical Sales Pipeline Integration', () => {
         { stockItemId: 10, quantity: 2, refundPrice: 100000, returnOrder: { createdAt: new Date('2026-03-01T16:00:00Z') } },
       ]);
       (prisma.dailySalesSummary.deleteMany as jest.Mock).mockResolvedValue({ count: 0 });
-      (prisma.dailySalesSummary.upsert as jest.Mock).mockResolvedValue({ id: 1 });
+      (prisma.dailySalesSummary.createMany as jest.Mock).mockResolvedValue({ count: 1 });
 
       const result = await dailySalesSummaryService.rebuildDailySalesSummary(1, new Date('2026-03-01'), new Date('2026-03-01'));
       expect(result.processedCount).toBe(1);
-      expect(prisma.dailySalesSummary.upsert).toHaveBeenCalledWith(
+      expect(prisma.dailySalesSummary.createMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          create: expect.objectContaining({
+          data: [expect.objectContaining({
             grossSoldQty: 10, // 4 from Order + 6 from HistoricalSale
             returnQty: 2,
             netSoldQty: 8, // 10 - 2
-          }),
+          })],
         })
       );
     });
@@ -365,10 +384,10 @@ describe('Decision Engine & Historical Sales Pipeline Integration', () => {
       (prisma.historicalSale.findMany as jest.Mock).mockResolvedValue([]);
       (prisma.returnItem.findMany as jest.Mock).mockResolvedValue([]);
       (prisma.dailySalesSummary.deleteMany as jest.Mock).mockResolvedValue({ count: 0 });
-      (prisma.dailySalesSummary.upsert as jest.Mock).mockResolvedValue({ id: 1 });
+      (prisma.dailySalesSummary.createMany as jest.Mock).mockResolvedValue({ count: 1 });
 
       await dailySalesSummaryService.rebuildDailySalesSummary(1, new Date('2026-03-08'), new Date('2026-03-08'));
-      const createPayload = (prisma.dailySalesSummary.upsert as jest.Mock).mock.calls[0][0].create;
+      const createPayload = (prisma.dailySalesSummary.createMany as jest.Mock).mock.calls[0][0].data[0];
 
       expect(Number(createPayload.cogs)).toBe(0);
       expect(Number(createPayload.grossProfit)).toBe(100000);
@@ -389,10 +408,10 @@ describe('Decision Engine & Historical Sales Pipeline Integration', () => {
         },
       ]);
       (prisma.dailySalesSummary.deleteMany as jest.Mock).mockResolvedValue({ count: 0 });
-      (prisma.dailySalesSummary.upsert as jest.Mock).mockResolvedValue({ id: 1 });
+      (prisma.dailySalesSummary.createMany as jest.Mock).mockResolvedValue({ count: 1 });
 
       await dailySalesSummaryService.rebuildDailySalesSummary(1, new Date('2026-03-09'), new Date('2026-03-09'));
-      const createPayload = (prisma.dailySalesSummary.upsert as jest.Mock).mock.calls[0][0].create;
+      const createPayload = (prisma.dailySalesSummary.createMany as jest.Mock).mock.calls[0][0].data[0];
 
       expect(Number(createPayload.cogs)).toBe(0);
       expect(Number(createPayload.grossProfit)).toBe(-100000);
@@ -407,10 +426,10 @@ describe('Decision Engine & Historical Sales Pipeline Integration', () => {
       ]);
       (prisma.returnItem.findMany as jest.Mock).mockResolvedValue([]);
       (prisma.dailySalesSummary.deleteMany as jest.Mock).mockResolvedValue({ count: 0 });
-      (prisma.dailySalesSummary.upsert as jest.Mock).mockResolvedValue({ id: 1 });
+      (prisma.dailySalesSummary.createMany as jest.Mock).mockResolvedValue({ count: 1 });
 
       await dailySalesSummaryService.rebuildDailySalesSummary(1, new Date('2026-03-10'), new Date('2026-03-10'));
-      const createPayload = (prisma.dailySalesSummary.upsert as jest.Mock).mock.calls[0][0].create;
+      const createPayload = (prisma.dailySalesSummary.createMany as jest.Mock).mock.calls[0][0].data[0];
 
       expect(Number(createPayload.cogs)).toBe(120000);
       expect(createPayload.historicalCostMissingQty).toBe(2);
@@ -425,10 +444,10 @@ describe('Decision Engine & Historical Sales Pipeline Integration', () => {
         { stockItemId: 10, quantity: 2, refundPrice: 180000, returnOrder: { createdAt: new Date('2026-03-02T16:00:00Z') } },
       ]);
       (prisma.dailySalesSummary.deleteMany as jest.Mock).mockResolvedValue({ count: 0 });
-      (prisma.dailySalesSummary.upsert as jest.Mock).mockResolvedValue({ id: 1 });
+      (prisma.dailySalesSummary.createMany as jest.Mock).mockResolvedValue({ count: 1 });
 
       await dailySalesSummaryService.rebuildDailySalesSummary(1, new Date('2026-03-02'), new Date('2026-03-02'));
-      const createPayload = (prisma.dailySalesSummary.upsert as jest.Mock).mock.calls[0][0].create;
+      const createPayload = (prisma.dailySalesSummary.createMany as jest.Mock).mock.calls[0][0].data[0];
 
       expect(Number(createPayload.refundAmount)).toBe(180000);
       expect(Number(createPayload.refundAmount)).not.toBe(360000);
@@ -446,12 +465,12 @@ describe('Decision Engine & Historical Sales Pipeline Integration', () => {
       (prisma.historicalSale.findMany as jest.Mock).mockResolvedValue([]);
       (prisma.returnItem.findMany as jest.Mock).mockResolvedValue([]);
       (prisma.dailySalesSummary.deleteMany as jest.Mock).mockResolvedValue({ count: 0 });
-      (prisma.dailySalesSummary.upsert as jest.Mock).mockResolvedValue({ id: 1 });
+      (prisma.dailySalesSummary.createMany as jest.Mock).mockResolvedValue({ count: 1 });
 
       await dailySalesSummaryService.rebuildDailySalesSummary(1, new Date('2026-03-03'), new Date('2026-03-03'));
-      const revenueSum = (prisma.dailySalesSummary.upsert as jest.Mock).mock.calls
-        .map((call) => Number(call[0].create.grossRevenue))
-        .reduce((sum, value) => sum + value, 0);
+      const revenueSum = (prisma.dailySalesSummary.createMany as jest.Mock).mock.calls[0][0].data
+        .map((row: { grossRevenue: unknown }) => Number(row.grossRevenue))
+        .reduce((sum: number, value: number) => sum + value, 0);
 
       expect(revenueSum).toBeCloseTo(80000, 2);
       expect(revenueSum).not.toBeCloseTo(100000, 2);
@@ -472,10 +491,10 @@ describe('Decision Engine & Historical Sales Pipeline Integration', () => {
         },
       ]);
       (prisma.dailySalesSummary.deleteMany as jest.Mock).mockResolvedValue({ count: 0 });
-      (prisma.dailySalesSummary.upsert as jest.Mock).mockResolvedValue({ id: 1 });
+      (prisma.dailySalesSummary.createMany as jest.Mock).mockResolvedValue({ count: 1 });
 
       await dailySalesSummaryService.rebuildDailySalesSummary(1, new Date('2026-03-04'), new Date('2026-03-04'));
-      const createPayload = (prisma.dailySalesSummary.upsert as jest.Mock).mock.calls[0][0].create;
+      const createPayload = (prisma.dailySalesSummary.createMany as jest.Mock).mock.calls[0][0].data[0];
 
       expect(createPayload.netSoldQty).toBe(-1);
       expect(Number(createPayload.netRevenue)).toBe(-100000);
@@ -500,10 +519,10 @@ describe('Decision Engine & Historical Sales Pipeline Integration', () => {
         },
       ]);
       (prisma.dailySalesSummary.deleteMany as jest.Mock).mockResolvedValue({ count: 0 });
-      (prisma.dailySalesSummary.upsert as jest.Mock).mockResolvedValue({ id: 1 });
+      (prisma.dailySalesSummary.createMany as jest.Mock).mockResolvedValue({ count: 1 });
 
       await dailySalesSummaryService.rebuildDailySalesSummary(1, new Date('2026-03-06'), new Date('2026-03-06'));
-      const createPayload = (prisma.dailySalesSummary.upsert as jest.Mock).mock.calls[0][0].create;
+      const createPayload = (prisma.dailySalesSummary.createMany as jest.Mock).mock.calls[0][0].data[0];
 
       // Reversed COGS should be 2 * 60,000 = 120,000 (not 2 * 95,000 = 190,000)
       expect(Number(createPayload.cogs)).toBe(-120000);
@@ -525,10 +544,10 @@ describe('Decision Engine & Historical Sales Pipeline Integration', () => {
         },
       ]);
       (prisma.dailySalesSummary.deleteMany as jest.Mock).mockResolvedValue({ count: 0 });
-      (prisma.dailySalesSummary.upsert as jest.Mock).mockResolvedValue({ id: 1 });
+      (prisma.dailySalesSummary.createMany as jest.Mock).mockResolvedValue({ count: 1 });
 
       await dailySalesSummaryService.rebuildDailySalesSummary(1, new Date('2026-03-07'), new Date('2026-03-07'));
-      const createPayload = (prisma.dailySalesSummary.upsert as jest.Mock).mock.calls[0][0].create;
+      const createPayload = (prisma.dailySalesSummary.createMany as jest.Mock).mock.calls[0][0].data[0];
 
       expect(Number(createPayload.refundAmount)).toBe(100000);
       expect(Number(createPayload.netRevenue)).toBe(-100000);
@@ -554,7 +573,7 @@ describe('Decision Engine & Historical Sales Pipeline Integration', () => {
           }),
         })
       );
-      expect(prisma.dailySalesSummary.upsert).not.toHaveBeenCalled();
+      expect(prisma.dailySalesSummary.createMany).not.toHaveBeenCalled();
     });
 
     it('runs end-to-end analyzeSku producing demand, ROP, safetyStock, and persists snapshot', async () => {
