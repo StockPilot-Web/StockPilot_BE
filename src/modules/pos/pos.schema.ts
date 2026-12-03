@@ -16,7 +16,7 @@ export const createPosSaleSchema = z
     discountAmount: z.coerce.number().min(0).default(0),
     taxAmount: z.coerce.number().min(0).default(0),
     note: z.string().trim().optional(),
-    paymentMethod: z.enum(['CASH', 'BANK_TRANSFER', 'PAYOS', 'MOMO']).default('CASH'),
+    paymentMethod: z.literal('CASH').default('CASH'),
     totalAmount: z.coerce.number().min(0).optional(),
     items: z.array(posSaleItemSchema).min(1, 'POS sale must contain at least one item'),
   });

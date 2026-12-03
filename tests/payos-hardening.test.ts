@@ -547,6 +547,95 @@ const isLiveDb = Boolean(rawDbUrl && isSafeTestDatabase(rawDbUrl));
       });
       expect(balance?.quantity).toBe(99);
     });
+
+    async function createPendingPayosOrder(prefix: string) {
+      const fixture = await createStoreWithPayosFixture(prefix);
+      const orderCode = await service.generateUniqueOrderCode(fixture.store.id);
+      const order = await prisma.order.create({
+        data: {
+          storeId: fixture.store.id,
+          orderNumber: `POS-PAYOS-${orderCode}`,
+          status: 'DRAFT',
+          subtotalAmount: 50000,
+          totalAmount: 50000,
+          items: {
+            create: {
+              storeId: fixture.store.id,
+              stockItemId: fixture.stockItem.id,
+              skuSnapshot: fixture.stockItem.sku,
+              nameSnapshot: fixture.stockItem.name,
+              unitPriceSnapshot: 50000,
+              costPriceSnapshot: 30000,
+              quantity: 1,
+              refundableAmount: 50000,
+              refundedAmount: 0,
+              returnedQuantity: 0,
+              subtotal: 50000,
+            },
+          },
+          payments: {
+            create: {
+              storeId: fixture.store.id,
+              provider: PaymentProvider.PAYOS,
+              method: PaymentMethod.PAYOS,
+              amount: 50000,
+              currency: 'VND',
+              status: PaymentStatus.PENDING,
+              providerReference: String(orderCode),
+            },
+          },
+        },
+      });
+      const balanceWhere = {
+        warehouseId_stockItemId: { warehouseId: fixture.warehouse.id, stockItemId: fixture.stockItem.id },
+      };
+      return { fixture, orderCode, order, balanceWhere };
+    }
+
+    // Paid but not deducted: payment PAID + reconciliationRequired, order stays DRAFT (CONFIRMED would mean stock was deducted).
+    async function expectPaidAwaitingReconciliation(orderId: number) {
+      const payment = await prisma.payment.findFirst({ where: { orderId } });
+      expect(payment?.status).toBe(PaymentStatus.PAID);
+      expect((payment?.metadataJson as any)?.reconciliationRequired).toBe(true);
+      const savedOrder = await prisma.order.findUnique({ where: { id: orderId } });
+      expect(savedOrder?.status).toBe('DRAFT');
+    }
+
+    it('webhook: records payment as PAID for reconciliation when stock ran out after the QR was created', async () => {
+      const { orderCode, order, balanceWhere } = await createPendingPayosOrder('PaidNoStock');
+
+      // Another cashier sold the last units while the customer was scanning the QR.
+      await prisma.inventoryBalance.update({ where: balanceWhere, data: { quantity: 0 } });
+
+      const data = { orderCode, amount: 50000, code: '00', desc: 'success' };
+      const signature = crypto
+        .createHmac('sha256', TEST_CHECKSUM_KEY)
+        .update(`amount=50000&code=00&desc=success&orderCode=${orderCode}`)
+        .digest('hex');
+
+      expect((await service.handleWebhook({ data, signature })).success).toBe(true);
+      await expectPaidAwaitingReconciliation(order.id);
+
+      // PayOS retry of the same webhook must succeed without changing anything.
+      expect((await service.handleWebhook({ data, signature })).success).toBe(true);
+      await expectPaidAwaitingReconciliation(order.id);
+      expect((await prisma.inventoryBalance.findUnique({ where: balanceWhere }))?.quantity).toBe(0);
+    });
+
+    it('polling: records payment as PAID for reconciliation when the product was deactivated after the QR was created', async () => {
+      const { fixture, orderCode, order, balanceWhere } = await createPendingPayosOrder('PaidInactive');
+      await prisma.stockItem.update({ where: { id: fixture.stockItem.id }, data: { isActive: false } });
+
+      const mockPayosClient = {
+        paymentRequests: { get: jest.fn<any>().mockResolvedValue({ orderCode, amount: 50000, status: 'PAID' }) },
+      };
+      const pollingService = new PosPayosService(prisma, () => mockPayosClient);
+
+      const res = await pollingService.checkPaymentStatus(fixture.store.id, orderCode);
+      expect(res.isPaid).toBe(true);
+      await expectPaidAwaitingReconciliation(order.id);
+      expect((await prisma.inventoryBalance.findUnique({ where: balanceWhere }))?.quantity).toBe(100);
+    });
   });
 
   describe('5. Error Handling and Orphaned Draft Cleanup', () => {
