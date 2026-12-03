@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { NotFoundError } from '../src/common/errors/app-error';
 import { PosService } from '../src/modules/pos/pos.service';
+import { createPosSaleSchema } from '../src/modules/pos/pos.schema';
 
 function createMockPrisma() {
   const prisma: any = {
@@ -172,5 +173,13 @@ describe('PosService', () => {
     expect(prisma.order.create).not.toHaveBeenCalled();
     expect(prisma.payment.create).not.toHaveBeenCalled();
     expect(prisma.auditLog.create).not.toHaveBeenCalled();
+  });
+
+  it('only accepts CASH on the cash-sale endpoint so a sale cannot be recorded as paid via PayOS', () => {
+    const items = [{ stockItemId: 7, quantity: 1 }];
+    expect(createPosSaleSchema.safeParse({ items }).data?.paymentMethod).toBe('CASH');
+    for (const method of ['PAYOS', 'BANK_TRANSFER', 'MOMO']) {
+      expect(createPosSaleSchema.safeParse({ paymentMethod: method, items }).success).toBe(false);
+    }
   });
 });

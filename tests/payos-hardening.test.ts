@@ -547,6 +547,72 @@ const isLiveDb = Boolean(rawDbUrl && isSafeTestDatabase(rawDbUrl));
       });
       expect(balance?.quantity).toBe(99);
     });
+
+    it('records a paid webhook as PAID for reconciliation when stock ran out after the QR was created', async () => {
+      const fixture = await createStoreWithPayosFixture('PaidNoStock');
+      const orderCode = await service.generateUniqueOrderCode(fixture.store.id);
+
+      const order = await prisma.order.create({
+        data: {
+          storeId: fixture.store.id,
+          orderNumber: `POS-PAYOS-${orderCode}`,
+          status: 'DRAFT',
+          subtotalAmount: 50000,
+          totalAmount: 50000,
+          items: {
+            create: {
+              storeId: fixture.store.id,
+              stockItemId: fixture.stockItem.id,
+              skuSnapshot: fixture.stockItem.sku,
+              nameSnapshot: fixture.stockItem.name,
+              unitPriceSnapshot: 50000,
+              costPriceSnapshot: 30000,
+              quantity: 1,
+              refundableAmount: 50000,
+              refundedAmount: 0,
+              returnedQuantity: 0,
+              subtotal: 50000,
+            },
+          },
+          payments: {
+            create: {
+              storeId: fixture.store.id,
+              provider: PaymentProvider.PAYOS,
+              method: PaymentMethod.PAYOS,
+              amount: 50000,
+              currency: 'VND',
+              status: PaymentStatus.PENDING,
+              providerReference: String(orderCode),
+            },
+          },
+        },
+      });
+
+      // Another cashier sold the last units while the customer was scanning the QR.
+      await prisma.inventoryBalance.update({
+        where: { warehouseId_stockItemId: { warehouseId: fixture.warehouse.id, stockItemId: fixture.stockItem.id } },
+        data: { quantity: 0 },
+      });
+
+      const data = { orderCode, amount: 50000, code: '00', desc: 'success' };
+      const signature = crypto
+        .createHmac('sha256', TEST_CHECKSUM_KEY)
+        .update(`amount=50000&code=00&desc=success&orderCode=${orderCode}`)
+        .digest('hex');
+
+      const res = await service.handleWebhook({ data, signature });
+      expect(res.success).toBe(true);
+
+      const payment = await prisma.payment.findFirst({ where: { orderId: order.id } });
+      expect(payment?.status).toBe(PaymentStatus.PAID);
+      expect((payment?.metadataJson as any)?.reconciliationRequired).toBe(true);
+      const savedOrder = await prisma.order.findUnique({ where: { id: order.id } });
+      expect(savedOrder?.status).toBe('CONFIRMED');
+      const balance = await prisma.inventoryBalance.findUnique({
+        where: { warehouseId_stockItemId: { warehouseId: fixture.warehouse.id, stockItemId: fixture.stockItem.id } },
+      });
+      expect(balance?.quantity).toBe(0);
+    });
   });
 
   describe('5. Error Handling and Orphaned Draft Cleanup', () => {

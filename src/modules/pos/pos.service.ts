@@ -136,15 +136,9 @@ export class PosService {
         include: { items: true },
       });
 
-      const paymentMethod =
-        input.paymentMethod === 'BANK_TRANSFER'
-          ? PaymentMethod.BANK_TRANSFER
-          : input.paymentMethod === 'PAYOS'
-          ? PaymentMethod.PAYOS
-          : PaymentMethod.CASH;
-
-      const paymentProvider =
-        input.paymentMethod === 'PAYOS' ? PaymentProvider.PAYOS : PaymentProvider.CASH;
+      // Endpoint này chỉ bán tiền mặt; thanh toán PayOS phải đi qua create-link + webhook/polling.
+      const paymentMethod = PaymentMethod.CASH;
+      const paymentProvider = PaymentProvider.CASH;
 
       const payment = await tx.payment.create({
         data: {

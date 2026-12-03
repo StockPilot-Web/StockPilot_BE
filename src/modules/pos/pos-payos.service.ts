@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import { PaymentMethod, PaymentProvider, PaymentStatus, Prisma, PrismaClient } from '@prisma/client';
 import { PayOS } from '@payos/node';
 import { prisma as defaultPrisma } from '../../config/db';
-import { NotFoundError, ValidationError } from '../../common/errors/app-error';
+import { InsufficientStockError, NotFoundError, ValidationError } from '../../common/errors/app-error';
 import { SecretEncryptionService } from '../../common/services/secret-encryption.service';
 import { PAYOS_CONFIG_UNREADABLE_MESSAGE } from '../store-payment-config/store-payment-config.service';
 import { StockLedgerService } from '../inventory/stock-ledger.service';
@@ -512,75 +512,7 @@ export class PosPayosService {
       }
 
       const now = new Date();
-      const warehouse = await this.db.warehouse.findFirst({ where: { storeId, isDefault: true, isActive: true } });
-
-      if (!warehouse) {
-        throw new NotFoundError('Không tìm thấy kho hàng mặc định đang hoạt động để xuất kho');
-      }
-
-      let isTransitioned = false;
-
-      try {
-        await this.db.$transaction(async (tx) => {
-          // Atomic update có điều kiện: chỉ update khi status đang là PENDING
-          const updateResult = await tx.payment.updateMany({
-            where: {
-              id: payment.id,
-              status: PaymentStatus.PENDING,
-            },
-            data: {
-              status: PaymentStatus.PAID,
-              paidAt: now,
-              metadataJson: payosRes || undefined,
-            },
-          });
-
-          if (updateResult.count === 0) {
-            // Đã có luồng khác (Webhook hoặc Polling song song) gạch nợ thành công
-            return;
-          }
-
-          isTransitioned = true;
-
-          // Cập nhật Order CONFIRMED
-          await tx.order.update({
-            where: { id: order.id },
-            data: { status: 'CONFIRMED', confirmedAt: now },
-          });
-
-          // Trừ tồn kho thực tế với Idempotency Key duy nhất
-          await StockLedgerService.atomicDeduct(
-            tx,
-            {
-              storeId,
-              warehouseId: warehouse.id,
-              userId: order.createdById ?? null,
-              referenceType: 'POS_SALE',
-              referenceId: order.orderNumber,
-              idempotencyKey: `POS_PAYOS_DEDUCT_${order.id}`,
-              note: `Thanh toán tự động qua PayOS #${orderCode}`,
-            },
-            'ORDER_FULFILL',
-            order.items.map((it: any) => ({ stockItemId: it.stockItemId, quantity: it.quantity }))
-          );
-
-          // Cập nhật Order FULFILLED
-          await tx.order.update({
-            where: { id: order.id },
-            data: { status: 'FULFILLED', fulfilledAt: now },
-          });
-        });
-      } catch (transErr: any) {
-        if (!isConcurrentSettlementConflict(transErr)) throw transErr;
-        console.warn(`[PayOS Polling] Xung đột xử lý đơn ${order.orderNumber}:`, transErr?.message);
-      }
-
-      // Kích hoạt đồng bộ rủi ro & doanh thu CHỈ KHI luồng này thực sự chuyển trạng thái
-      if (isTransitioned) {
-        BusinessSyncService.getInstance(this.db)
-          .syncAfterSale(storeId, order.items.map((it: any) => it.stockItemId))
-          .catch((err) => console.error('[PayOS Polling] syncAfterSale error:', err));
-      }
+      await this.settlePaidPayment(payment, storeId, now, payosRes, `Thanh toán tự động qua PayOS #${orderCode}`);
 
       return {
         isPaid: true,
@@ -702,41 +634,34 @@ export class PosPayosService {
     }
 
     // 7. Atomic transaction cập nhật trạng thái & trừ kho an toàn concurrency
-    const now = new Date();
-    const warehouse = await this.db.warehouse.findFirst({ where: { storeId, isDefault: true, isActive: true } });
+    await this.settlePaidPayment(payment, storeId, new Date(), payload.data, `Thanh toán VietQR PayOS Webhook #${orderCode}`);
 
+    return { success: true, orderNumber: order.orderNumber };
+  }
+
+  /**
+   * Gạch nợ một thanh toán PayOS đã được xác nhận: PENDING → PAID, trừ kho, đơn → FULFILLED.
+   * Dùng chung cho Webhook và Polling; chỉ luồng thực sự chuyển trạng thái mới kích hoạt đồng bộ.
+   */
+  private async settlePaidPayment(payment: any, storeId: number, now: Date, metadata: any, note: string) {
+    const order = payment.order;
+    const warehouse = await this.db.warehouse.findFirst({ where: { storeId, isDefault: true, isActive: true } });
     if (!warehouse) {
-      throw new NotFoundError('Không tìm thấy kho hàng mặc định để xuất kho');
+      throw new NotFoundError('Không tìm thấy kho hàng mặc định đang hoạt động để xuất kho');
     }
 
     let isTransitioned = false;
-
     try {
       await this.db.$transaction(async (tx) => {
+        // Atomic update có điều kiện: chỉ update khi status đang là PENDING
         const updateResult = await tx.payment.updateMany({
-          where: {
-            id: payment.id,
-            status: PaymentStatus.PENDING,
-          },
-          data: {
-            status: PaymentStatus.PAID,
-            paidAt: now,
-            metadataJson: payload.data,
-          },
+          where: { id: payment.id, status: PaymentStatus.PENDING },
+          data: { status: PaymentStatus.PAID, paidAt: now, metadataJson: metadata || undefined },
         });
-
-        if (updateResult.count === 0) {
-          // Luồng khác đã gạch nợ trước, thoát êm ái
-          return;
-        }
+        if (updateResult.count === 0) return; // Luồng khác (Webhook/Polling) đã gạch nợ trước
 
         isTransitioned = true;
-
-        await tx.order.update({
-          where: { id: order.id },
-          data: { status: 'CONFIRMED', confirmedAt: now },
-        });
-
+        await tx.order.update({ where: { id: order.id }, data: { status: 'CONFIRMED', confirmedAt: now } });
         await StockLedgerService.atomicDeduct(
           tx,
           {
@@ -746,30 +671,42 @@ export class PosPayosService {
             referenceType: 'POS_SALE',
             referenceId: order.orderNumber,
             idempotencyKey: `POS_PAYOS_DEDUCT_${order.id}`,
-            note: `Thanh toán VietQR PayOS Webhook #${orderCode}`,
+            note,
           },
           'ORDER_FULFILL',
           order.items.map((it: any) => ({ stockItemId: it.stockItemId, quantity: it.quantity }))
         );
-
-        await tx.order.update({
-          where: { id: order.id },
-          data: { status: 'FULFILLED', fulfilledAt: now },
-        });
+        await tx.order.update({ where: { id: order.id }, data: { status: 'FULFILLED', fulfilledAt: now } });
       });
     } catch (transErr: any) {
+      if (transErr instanceof InsufficientStockError) {
+        // Tiền đã vào tài khoản: vẫn ghi PAID, giữ đơn CONFIRMED (chưa trừ kho) để chủ cửa hàng đối soát tồn kho.
+        await this.db.$transaction([
+          this.db.payment.updateMany({
+            where: { id: payment.id, status: PaymentStatus.PENDING },
+            data: {
+              status: PaymentStatus.PAID,
+              paidAt: now,
+              metadataJson: { ...(metadata || {}), reconciliationRequired: true, lastError: transErr.message },
+            },
+          }),
+          this.db.order.updateMany({
+            where: { id: order.id, status: 'DRAFT' },
+            data: { status: 'CONFIRMED', confirmedAt: now },
+          }),
+        ]);
+        console.error(`[PayOS] Đơn ${order.orderNumber} đã thanh toán nhưng thiếu tồn kho, cần đối soát:`, transErr.message);
+        return;
+      }
       // Rethrow real failures so PayOS retries the webhook instead of treating an unsettled order as done.
       if (!isConcurrentSettlementConflict(transErr)) throw transErr;
-      console.warn(`[PayOS Webhook] Trùng thanh toán hoặc xung đột đơn ${order.orderNumber}:`, transErr?.message);
+      console.warn(`[PayOS] Trùng thanh toán hoặc xung đột đơn ${order.orderNumber}:`, transErr?.message);
     }
 
-    // Kích hoạt đồng bộ rủi ro & doanh thu CHỈ KHI luồng này thực sự chuyển đổi trạng thái
     if (isTransitioned) {
       BusinessSyncService.getInstance(this.db)
         .syncAfterSale(storeId, order.items.map((it: any) => it.stockItemId))
-        .catch((err) => console.error('[PayOS Webhook] syncAfterSale error:', err));
+        .catch((err) => console.error('[PayOS] syncAfterSale error:', err));
     }
-
-    return { success: true, orderNumber: order.orderNumber };
   }
 }
