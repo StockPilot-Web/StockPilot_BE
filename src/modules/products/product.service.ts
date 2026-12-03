@@ -7,6 +7,7 @@ import { toDecimal } from '../../common/utils/decimal';
 import { AuditLogService } from '../../common/services/audit-log.service';
 import { PricingService } from '../pricing/pricing.service';
 import { BusinessSyncService } from '../../common/services/business-sync.service';
+import { HistoricalSalesService } from '../historical-sales/historical-sales.service';
 import { uploadImageBuffer } from '../upload/upload.service';
 
 export class ProductService {
@@ -267,6 +268,16 @@ export class ProductService {
         },
       });
 
+      return created;
+    }).then((created) => {
+      // Post-commit: history imported before this SKU existed must be linked and summarized now.
+      const stockItemIds = created?.stockItems.map((item) => item.id) ?? [];
+      BusinessSyncService.fireAndForget(prisma, async (sync) => {
+        const relinked = await new HistoricalSalesService(prisma).relinkUnmatchedHistoricalSales(storeId, stockItemIds);
+        if (relinked.relinkedCount > 0 && relinked.from && relinked.to) {
+          await sync.syncAfterHistoricalImport(storeId, relinked.stockItemIds, { from: relinked.from, to: relinked.to });
+        }
+      });
       return created;
     });
   }

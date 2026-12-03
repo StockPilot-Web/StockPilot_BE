@@ -7,6 +7,7 @@ import { DbLeaseService } from '../../common/services/db-lease.service';
 import { addBusinessDays, businessDateKeyToDate, toBusinessDateKey } from '../../common/utils/business-date';
 import { DailySalesSummaryService } from '../daily-sales-summary/daily-sales-summary.service';
 import { DecisionEngineService } from './decision-engine.service';
+import { HistoricalSalesService } from '../historical-sales/historical-sales.service';
 
 /** Snapshots older than this are pruned by the nightly job; active SKUs get a fresh one every night. */
 export const DECISION_SNAPSHOT_RETENTION_DAYS = 90;
@@ -39,7 +40,8 @@ export class DecisionJobsService {
     private readonly prisma: PrismaClient = defaultPrisma,
     private readonly engine: DecisionEngineService = new DecisionEngineService(prisma),
     private readonly summaries: DailySalesSummaryService = new DailySalesSummaryService(prisma),
-    private readonly leases: DbLeaseService = new DbLeaseService(prisma)
+    private readonly leases: DbLeaseService = new DbLeaseService(prisma),
+    private readonly history: Pick<HistoricalSalesService, 'relinkUnmatchedHistoricalSales'> = new HistoricalSalesService(prisma)
   ) {}
 
   /** Owner-triggered, bounded recalculation. Rejects with 409 while another one runs for the store. */
@@ -131,6 +133,16 @@ export class DecisionJobsService {
     let processedSkus = 0;
     let failedSkus = 0;
     for (const store of stores) {
+      try {
+        // Post-commit relinks are fire-and-forget; sweep any history rows they missed.
+        const relinked = await this.history.relinkUnmatchedHistoricalSales(store.id);
+        if (relinked.from && relinked.to) {
+          await this.summaries.rebuildDailySalesSummary(store.id, relinked.from, relinked.to, relinked.stockItemIds);
+        }
+      } catch (error) {
+        logger.warn('decision_nightly_relink_failed', { storeId: store.id, error });
+      }
+
       try {
         // Late returns and cancellations only touch recent days; full 90-day rebuilds stay on demand.
         await this.summaries.rebuildDailySalesSummary(store.id, summaryFrom, summaryTo);

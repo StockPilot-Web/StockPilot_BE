@@ -15,6 +15,7 @@ import { ConflictError, NotFoundError, ValidationError } from '../../common/erro
 import { AuditLogService } from '../../common/services/audit-log.service';
 import { BusinessSyncService } from '../../common/services/business-sync.service';
 import { PricingService } from '../pricing/pricing.service';
+import { HistoricalSalesService } from '../historical-sales/historical-sales.service';
 
 export interface ImportIssue {
   row: number;
@@ -795,10 +796,22 @@ export class ImportExportService {
           where: { importJobId: job.id, status: 'COMPLETED', stockItemId: { not: null } },
           select: { stockItemId: true },
         });
-        await sync.syncAfterInventoryMovement(
+        const importedStockItemIds = importedItems.map((item) => item.stockItemId as number);
+        await sync.syncAfterInventoryMovement(storeId, importedStockItemIds);
+
+        // Historical sales may have been imported before the product catalog. Once the SKU exists,
+        // attach those rows and rebuild the affected historical date range so every sold product
+        // contributes to DailySalesSummary and the Decision Engine.
+        const relinked = await new HistoricalSalesService(this.prisma).relinkUnmatchedHistoricalSales(
           storeId,
-          importedItems.map((item) => item.stockItemId as number)
+          importedStockItemIds
         );
+        if (relinked.relinkedCount > 0 && relinked.from && relinked.to) {
+          await sync.syncAfterHistoricalImport(storeId, relinked.stockItemIds, {
+            from: relinked.from,
+            to: relinked.to,
+          });
+        }
       });
 
       return result;

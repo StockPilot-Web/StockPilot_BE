@@ -270,49 +270,31 @@ export class DailySalesSummaryService {
         return a.summaryDate.getTime() - b.summaryDate.getTime();
       });
 
-      for (const entry of entries) {
+      // Every row in scope was deleted above and every entry lies inside that scope, so a bulk
+      // insert is equivalent to per-row upserts (9,000 upserts took ~12s on local MySQL).
+      const rowsToCreate = entries.map((entry) => {
         const netSoldQty = entry.grossSoldQty - entry.returnQty;
         const netRevenue = entry.grossRevenue.minus(entry.refundAmount);
-        const grossProfit = netRevenue.minus(entry.cogs).toDecimalPlaces(2);
-
-        await tx.dailySalesSummary.upsert({
-          where: {
-            storeId_stockItemId_summaryDate: {
-              storeId,
-              stockItemId: entry.stockItemId,
-              summaryDate: entry.summaryDate,
-            },
-          },
-          update: {
-            grossSoldQty: entry.grossSoldQty,
-            returnQty: entry.returnQty,
-            netSoldQty,
-            grossRevenue: entry.grossRevenue,
-            refundAmount: entry.refundAmount,
-            netRevenue,
-            cogs: entry.cogs,
-            grossProfit,
-            historicalCostMissingQty: entry.historicalCostMissingQty,
-            orderCount: entry.orderIds.size,
-          },
-          create: {
-            storeId,
-            stockItemId: entry.stockItemId,
-            summaryDate: entry.summaryDate,
-            grossSoldQty: entry.grossSoldQty,
-            returnQty: entry.returnQty,
-            netSoldQty,
-            grossRevenue: entry.grossRevenue,
-            refundAmount: entry.refundAmount,
-            netRevenue,
-            cogs: entry.cogs,
-            grossProfit,
-            historicalCostMissingQty: entry.historicalCostMissingQty,
-            orderCount: entry.orderIds.size,
-          },
-        });
-        processedCount++;
+        return {
+          storeId,
+          stockItemId: entry.stockItemId,
+          summaryDate: entry.summaryDate,
+          grossSoldQty: entry.grossSoldQty,
+          returnQty: entry.returnQty,
+          netSoldQty,
+          grossRevenue: entry.grossRevenue,
+          refundAmount: entry.refundAmount,
+          netRevenue,
+          cogs: entry.cogs,
+          grossProfit: netRevenue.minus(entry.cogs).toDecimalPlaces(2),
+          historicalCostMissingQty: entry.historicalCostMissingQty,
+          orderCount: entry.orderIds.size,
+        };
+      });
+      if (rowsToCreate.length > 0) {
+        await tx.dailySalesSummary.createMany({ data: rowsToCreate });
       }
+      processedCount = rowsToCreate.length;
 
       return {
         processedCount,
