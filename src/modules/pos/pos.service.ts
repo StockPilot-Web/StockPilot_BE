@@ -1,6 +1,6 @@
 import { PaymentMethod, PaymentProvider, PaymentStatus, Prisma, PrismaClient } from '@prisma/client';
 import { prisma as defaultPrisma } from '../../config/db';
-import { ConflictError, NotFoundError, ValidationError } from '../../common/errors/app-error';
+import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../common/errors/app-error';
 import { AuditLogService } from '../../common/services/audit-log.service';
 import { StockLedgerService } from '../inventory/stock-ledger.service';
 import { BusinessSyncService } from '../../common/services/business-sync.service';
@@ -14,7 +14,14 @@ type CreatePosSaleInput = Omit<CreatePosSaleOutput, 'discountAmount' | 'taxAmoun
 export class PosService {
   constructor(private readonly db: PrismaClient = defaultPrisma) {}
 
-  async createCashSale(storeId: number, userId: number, input: CreatePosSaleInput, clientRequestKey?: string) {
+  async createCashSale(
+    storeId: number,
+    userId: number,
+    input: CreatePosSaleInput,
+    clientRequestKey?: string,
+    /** Caller's role; only SHOP_OWNER may sell at a price other than the catalog price. */
+    role?: string
+  ) {
     const now = new Date();
     const aggregatedItems = StockLedgerService.normalizeItems(input.items);
 
@@ -71,6 +78,18 @@ export class PosService {
 
         return { item, stockItem, unitPrice, costPrice, subtotal };
       });
+
+      const priceOverrides = rawLines
+        .filter((line) => !line.unitPrice.equals(new Prisma.Decimal(line.stockItem.sellingPrice)))
+        .map((line) => ({
+          stockItemId: line.stockItem.id,
+          sku: line.stockItem.sku,
+          catalogPrice: Number(line.stockItem.sellingPrice),
+          soldPrice: Number(line.unitPrice),
+        }));
+      if (role && role !== 'SHOP_OWNER' && priceOverrides.length > 0) {
+        throw new ForbiddenError('Chỉ chủ cửa hàng được bán khác giá niêm yết. Vui lòng dùng giá bán của sản phẩm');
+      }
 
       const discountAmount = new Prisma.Decimal(Number(input.discountAmount || 0)).toDecimalPlaces(2);
       const taxAmount = new Prisma.Decimal(Number(input.taxAmount || 0)).toDecimalPlaces(2);
@@ -184,6 +203,7 @@ export class PosService {
           status: order.status,
           totalAmount: order.totalAmount,
           paymentId: payment.id,
+          ...(priceOverrides.length > 0 ? { priceOverrides } : {}),
         },
       });
       await AuditLogService.create(tx, {

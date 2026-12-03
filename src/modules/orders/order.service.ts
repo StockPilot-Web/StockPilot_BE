@@ -213,6 +213,19 @@ export class OrderService {
         );
       }
 
+      // An unpaid QR order is confirmed (and its stock deducted) by the PayOS/MoMo settlement itself
+      // (MoMo payments are also stored with provider PAYOS);
+      // confirming it by hand as well would deduct the stock twice once the customer pays.
+      const pendingQrPayment = await tx.payment.findFirst({
+        where: { orderId, storeId, provider: 'PAYOS', status: 'PENDING' },
+        select: { id: true },
+      });
+      if (pendingQrPayment) {
+        throw new ConflictError(
+          'Đơn đang chờ khách thanh toán QR. Hệ thống sẽ tự xác nhận và trừ kho khi nhận được tiền, không cần xác nhận tay'
+        );
+      }
+
       // 2. Fetch order items for inventory deduction
       const order = await tx.order.findUniqueOrThrow({
         where: { id: orderId },
@@ -622,20 +635,21 @@ export class OrderService {
         take: limit,
       }),
       this.prisma.order.count({ where }),
+      // Revenue KPIs count real sales only: DRAFT orders (unpaid QR, drafts) are not sales yet.
       this.prisma.order.count({
-        where: { ...where, status: { notIn: ['CANCELED'] } },
+        where: { ...where, status: { notIn: ['CANCELED', 'DRAFT'] } },
       }),
       this.prisma.order.aggregate({
-        where: { ...where, status: { notIn: ['CANCELED'] } },
+        where: { ...where, status: { notIn: ['CANCELED', 'DRAFT'] } },
         _sum: { totalAmount: true },
       }),
       this.prisma.orderItem.aggregate({
-        where: { order: { ...where, status: { notIn: ['CANCELED'] } } },
+        where: { order: { ...where, status: { notIn: ['CANCELED', 'DRAFT'] } } },
         _sum: { quantity: true },
       }),
       this.prisma.payment.groupBy({
         by: ['method'],
-        where: { order: { ...where, status: { notIn: ['CANCELED'] } } },
+        where: { status: 'PAID', order: { ...where, status: { notIn: ['CANCELED', 'DRAFT'] } } },
         _count: { _all: true },
         _sum: { amount: true },
       }),
@@ -775,8 +789,10 @@ export class OrderService {
 
     const pendingSoldQuantity = Math.max(0, netSoldQuantity - netFulfilledSoldQty);
 
-    const netCashTotal = Math.max(0, cashTotal - (transferTotal === 0 ? refundAmount : 0));
-    const netTransferTotal = Math.max(0, transferTotal - (cashTotal === 0 ? refundAmount : 0));
+    // Refunds are split across channels in proportion to what each channel collected.
+    const collected = cashTotal + transferTotal;
+    const netCashTotal = Math.max(0, cashTotal - (collected > 0 ? (refundAmount * cashTotal) / collected : 0));
+    const netTransferTotal = Math.max(0, transferTotal - (collected > 0 ? (refundAmount * transferTotal) / collected : 0));
 
     const metrics = {
       totalRevenue: netRevenue,

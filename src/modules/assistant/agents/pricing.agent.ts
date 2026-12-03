@@ -47,7 +47,7 @@ export class PricingAgent {
 
     if (pricing && pricing.pendingApprovalCount > 0) {
       findings.push(
-        `Decision Engine có ${pricing.pendingApprovalCount} đề xuất tối ưu giá bán chờ duyệt, dự kiến tăng thêm ${pricing.estimatedMarginUplift} biên lợi nhuận.`
+        `Decision Engine có ${pricing.pendingApprovalCount} đề xuất tối ưu giá bán chờ duyệt.`
       );
       recommendations.push(`Xem xét duyệt các đề xuất điều chỉnh giá để cải thiện tỷ suất lợi nhuận gộp.`);
     }

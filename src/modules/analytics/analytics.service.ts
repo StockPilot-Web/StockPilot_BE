@@ -1,5 +1,6 @@
 import { prisma } from '../../config/db';
 import { toNumber } from '../../common/utils/decimal';
+import { toBusinessDateKey } from '../../common/utils/business-date';
 
 export interface AnalyticsQueryOptions {
   timeRange?: string; // 'today' | '7d' | '30d' | 'month' | 'last_month' | 'year' | 'custom'
@@ -8,6 +9,48 @@ export interface AnalyticsQueryOptions {
 }
 
 export class AnalyticsService {
+  /**
+   * Imported sales history shaped like fulfilled orders (grouped by invoice code) so every report
+   * counts it. No double counting with POS: history on/after the first POS sale is rejected at import.
+   * Missing cost snapshot falls back to the SKU's current cost price.
+   */
+  private async loadHistoricalOrders(storeId: number, from: Date, to: Date, withProducts = true) {
+    if (!prisma.historicalSale?.findMany) return [];
+    const rows: any[] = await prisma.historicalSale.findMany({
+      where: { storeId, soldAt: { gte: from, lte: to } },
+      // Totals-only callers (6-month trend) skip the product join.
+      ...(withProducts ? { include: { stockItem: { include: { product: { include: { category: true } } } } } } : {}),
+      orderBy: { soldAt: 'asc' },
+    });
+
+    const orders = new Map<string, { id: number; totalAmount: number; fulfilledAt: Date; createdAt: Date; items: any[] }>();
+    for (const row of rows ?? []) {
+      // Invoice codes can restart daily or repeat across files: one order = one code on one VN day.
+      const key = row.externalOrderId
+        ? `${row.source}:${row.externalOrderId}:${toBusinessDateKey(row.soldAt)}`
+        : `row:${row.id}`;
+      let order = orders.get(key);
+      if (!order) {
+        // Negative ids never collide with real order ids in per-order sets.
+        order = { id: -(orders.size + 1), totalAmount: 0, fulfilledAt: row.soldAt, createdAt: row.soldAt, items: [] };
+        orders.set(key, order);
+      }
+      order.totalAmount += toNumber(row.totalAmount);
+      order.items.push({
+        stockItemId: row.stockItemId,
+        quantity: row.quantity,
+        returnedQuantity: 0,
+        subtotal: row.totalAmount,
+        refundedAmount: 0,
+        costPriceSnapshot: row.costPriceSnapshot ?? row.stockItem?.costPrice ?? 0,
+        nameSnapshot: row.stockItem?.name ?? row.externalSku,
+        skuSnapshot: row.stockItem?.sku ?? row.externalSku,
+        stockItem: row.stockItem,
+      });
+    }
+    return Array.from(orders.values());
+  }
+
   private parseDateRange(query: AnalyticsQueryOptions = {}) {
     const now = new Date();
     const vnNow = new Date(now.getTime() + 7 * 3600000);
@@ -65,6 +108,11 @@ export class AnalyticsService {
       endDate = new Date(Date.UTC(vnYear, 11, 31, 16, 59, 59, 999));
       prevStartDate = new Date(Date.UTC(vnYear - 1, 0, 1, -7, 0, 0, 0));
       prevEndDate = new Date(Date.UTC(vnYear - 1, 11, 31, 16, 59, 59, 999));
+    } else if (range === 'last_year') {
+      startDate = new Date(Date.UTC(vnYear - 1, 0, 1, -7, 0, 0, 0));
+      endDate = new Date(Date.UTC(vnYear - 1, 11, 31, 16, 59, 59, 999));
+      prevStartDate = new Date(Date.UTC(vnYear - 2, 0, 1, -7, 0, 0, 0));
+      prevEndDate = new Date(Date.UTC(vnYear - 2, 11, 31, 16, 59, 59, 999));
     } else {
       startDate = new Date(Date.UTC(vnYear, vnMonth, vnDate - 29, -7, 0, 0, 0));
       prevStartDate = new Date(Date.UTC(vnYear, vnMonth, vnDate - 59, -7, 0, 0, 0));
@@ -78,7 +126,7 @@ export class AnalyticsService {
     const { startDate, endDate, prevStartDate, prevEndDate, range } = this.parseDateRange(options);
 
     // 1. Current period orders — filter by fulfilledAt (actual sale date)
-    const currentOrders = await prisma.order.findMany({
+    const posOrders = await prisma.order.findMany({
       where: {
         storeId,
         status: 'FULFILLED',
@@ -101,8 +149,13 @@ export class AnalyticsService {
       },
     });
 
+    const currentOrders = [
+      ...(posOrders ?? []),
+      ...(await this.loadHistoricalOrders(storeId, startDate, endDate)),
+    ] as typeof posOrders;
+
     // 2. Previous period orders (for growth comparison)
-    const prevOrders = await prisma.order.findMany({
+    const prevPosOrders = await prisma.order.findMany({
       where: {
         storeId,
         status: 'FULFILLED',
@@ -112,6 +165,10 @@ export class AnalyticsService {
         items: true,
       },
     });
+    const prevOrders = [
+      ...(prevPosOrders ?? []),
+      ...(await this.loadHistoricalOrders(storeId, prevStartDate, prevEndDate)),
+    ] as typeof prevPosOrders;
 
     // 3. Current period returns / refunds
     const currentReturns = await prisma.returnOrder.aggregate({
@@ -177,9 +234,9 @@ export class AnalyticsService {
         totalCogs += itemCost;
         totalUnitsSold += netQty;
         totalUnitsReturned += itemReturned;
-        // Group by stockItem
+        // Group by stockItem; imported history for a SKU not in the catalog only counts in totals.
         const sId = item.stockItemId;
-        const existing = productSalesMap.get(sId) || {
+        const existing = sId == null ? null : productSalesMap.get(sId) || {
           id: sId,
           name: item.nameSnapshot,
           sku: item.skuSnapshot,
@@ -190,12 +247,14 @@ export class AnalyticsService {
           cost: 0,
           profit: 0,
         };
-        existing.soldQty += netQty;
-        existing.returnedQty += itemReturned;
-        existing.revenue += itemNetRevenue;
-        existing.cost += itemCost;
-        existing.profit += itemProfit;
-        productSalesMap.set(sId, existing);
+        if (existing && sId != null) {
+          existing.soldQty += netQty;
+          existing.returnedQty += itemReturned;
+          existing.revenue += itemNetRevenue;
+          existing.cost += itemCost;
+          existing.profit += itemProfit;
+          productSalesMap.set(sId, existing);
+        }
 
         // Group by category
         const catName = item.stockItem?.product?.category?.name || 'Tiêu dùng khác';
@@ -393,8 +452,10 @@ export class AnalyticsService {
           orderCount: ordersInHour.length,
         });
       }
-    } else if (range === '7d' || range === '30d' || range === 'month' || range === 'this_month') {
-      const daysCount = range === '7d' ? 7 : 30;
+    } else if (Math.round((endDate.getTime() + 1 - startDate.getTime()) / (24 * 60 * 60 * 1000)) <= 62) {
+      // One bucket per VN day from the first day of the period to its last (a full calendar month
+      // for month ranges, so the 1st of a 31-day month is not dropped).
+      const daysCount = Math.max(1, Math.round((endDate.getTime() + 1 - startDate.getTime()) / (24 * 60 * 60 * 1000)));
       for (let i = daysCount - 1; i >= 0; i--) {
         const dayVn = new Date(endDate.getTime() - i * 24 * 60 * 60 * 1000 + 7 * 3600000);
         const vy = dayVn.getUTCFullYear();
@@ -427,13 +488,19 @@ export class AnalyticsService {
         });
       }
     } else {
-      // 12 months for year — use fulfilledAt VN month
-      for (let m = 0; m < 12; m++) {
-        const mLabel = `Tháng ${m + 1}`;
+      // One bucket per VN calendar month of the period (a year, last year, or a custom multi-month span).
+      const startVn = new Date(startDate.getTime() + 7 * 3600000);
+      const endVn = new Date(endDate.getTime() + 7 * 3600000);
+      const spansYears = startVn.getUTCFullYear() !== endVn.getUTCFullYear();
+      for (
+        let y = startVn.getUTCFullYear(), m = startVn.getUTCMonth();
+        y < endVn.getUTCFullYear() || (y === endVn.getUTCFullYear() && m <= endVn.getUTCMonth());
+        m === 11 ? (y++, (m = 0)) : m++
+      ) {
+        const mLabel = spansYears ? `T${m + 1}/${y}` : `Tháng ${m + 1}`;
         const ordersInMonth = currentOrders.filter((o) => {
-          const t = o.fulfilledAt ?? o.createdAt;
-          const vnM = new Date(t.getTime() + 7 * 3600000).getUTCMonth();
-          return vnM === m;
+          const t = new Date((o.fulfilledAt ?? o.createdAt).getTime() + 7 * 3600000);
+          return t.getUTCFullYear() === y && t.getUTCMonth() === m;
         });
         const rev = ordersInMonth.reduce((sum, o) => {
           const itemNet = (o.items || []).reduce((s, it) => s + Math.max(0, toNumber(it.subtotal) - toNumber(it.refundedAmount || 0)), 0);
@@ -446,7 +513,7 @@ export class AnalyticsService {
         }));
         chartSeries.push({
           label: mLabel,
-          date: `2026-${String(m + 1).padStart(2, '0')}`,
+          date: `${y}-${String(m + 1).padStart(2, '0')}`,
           revenue: rev,
           profit: Math.max(0, rev - cost),
           orderCount: ordersInMonth.length,
@@ -476,14 +543,79 @@ export class AnalyticsService {
         },
         select: { totalAmount: true },
       });
-      const mRev = mOrders.reduce((sum, o) => sum + toNumber(o.totalAmount), 0);
+      const [mHistory, mRefunds] = await Promise.all([
+        this.loadHistoricalOrders(storeId, mStart, mEnd, false),
+        prisma.returnOrder.aggregate({
+          where: { storeId, status: 'COMPLETED', createdAt: { gte: mStart, lte: mEnd } },
+          _sum: { totalRefundAmount: true },
+        }),
+      ]);
+      // Net revenue, same definition as the Revenue card: sales minus refunds of the month.
+      const mRev = Math.max(
+        0,
+        [...(mOrders ?? []), ...mHistory].reduce((sum, o) => sum + toNumber(o.totalAmount), 0) -
+          toNumber(mRefunds?._sum?.totalRefundAmount || 0)
+      );
       monthlyRevenue.push({
         month: `T${mNum}`,
         ym,
         label: `Tháng ${mNum}/${mYear}`,
         revenue: mRev,
-        orderCount: mOrders.length,
+        orderCount: (mOrders ?? []).length + mHistory.length,
       });
+    }
+
+    // Net revenue per VN calendar year since the store's first sale (POS or imported history), so owners
+    // can compare many years. Capped at 10 years.
+    const yearlyRevenue: Array<{ year: number; revenue: number; orderCount: number }> = [];
+    const [firstOrder, firstHistory] = await Promise.all([
+      prisma.order.findFirst
+        ? prisma.order.findFirst({
+            where: { storeId, status: 'FULFILLED', fulfilledAt: { not: null } },
+            orderBy: { fulfilledAt: 'asc' },
+            select: { fulfilledAt: true },
+          })
+        : Promise.resolve(null),
+      prisma.historicalSale?.findFirst
+        ? prisma.historicalSale.findFirst({ where: { storeId }, orderBy: { soldAt: 'asc' }, select: { soldAt: true } })
+        : Promise.resolve(null),
+    ]);
+    const firstSaleTimes = [firstOrder?.fulfilledAt, firstHistory?.soldAt]
+      .filter((d): d is Date => d instanceof Date)
+      .map((d) => d.getTime());
+    if (firstSaleTimes.length > 0) {
+      const firstYear = Math.max(currYear - 9, new Date(Math.min(...firstSaleTimes) + 7 * 3600000).getUTCFullYear());
+      for (let y = firstYear; y <= currYear; y++) {
+        const yStart = new Date(Date.UTC(y, 0, 1, -7, 0, 0, 0));
+        const yEnd = new Date(Date.UTC(y, 11, 31, 16, 59, 59, 999));
+        const [posAgg, refundAgg, history] = await Promise.all([
+          prisma.order.aggregate({
+            where: { storeId, status: 'FULFILLED', fulfilledAt: { gte: yStart, lte: yEnd } },
+            _sum: { totalAmount: true },
+            _count: { id: true },
+          }),
+          prisma.returnOrder.aggregate({
+            where: { storeId, status: 'COMPLETED', createdAt: { gte: yStart, lte: yEnd } },
+            _sum: { totalRefundAmount: true },
+          }),
+          prisma.historicalSale.findMany({
+            where: { storeId, soldAt: { gte: yStart, lte: yEnd } },
+            select: { id: true, source: true, externalOrderId: true, totalAmount: true, soldAt: true },
+          }),
+        ]);
+        const invoices = new Set(
+          (history ?? []).map((r) =>
+            r.externalOrderId ? `${r.source}:${r.externalOrderId}:${toBusinessDateKey(r.soldAt)}` : `row:${r.id}`
+          )
+        );
+        const gross =
+          toNumber(posAgg?._sum?.totalAmount || 0) + (history ?? []).reduce((sum, r) => sum + toNumber(r.totalAmount), 0);
+        yearlyRevenue.push({
+          year: y,
+          revenue: Math.max(0, gross - toNumber(refundAgg?._sum?.totalRefundAmount || 0)),
+          orderCount: (posAgg?._count?.id ?? 0) + invoices.size,
+        });
+      }
     }
 
     // Active alerts count
@@ -524,9 +656,12 @@ export class AnalyticsService {
       // Breakdowns & Lists
       topSellers,
       slowMovers,
+      // Total SKUs in stock with no sale in the period (slowMovers lists only the top 10).
+      slowMoverCount: unsoldBalances.length,
       categoryStats,
       chartSeries,
       monthlyRevenue,
+      yearlyRevenue,
 
       // System risk status
       openAlertsCount,

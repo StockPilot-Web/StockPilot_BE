@@ -26,6 +26,8 @@ export function isTransientConflictError(error: unknown): boolean {
   if (!error) return false;
   const err = error as any;
   if (err.code === 'P2034') return true;
+  // A concurrent rebuild of the same range inserted first (delete + createMany): retry recomputes it.
+  if (err.code === 'P2002') return true;
   if (typeof err.message === 'string') {
     const msg = err.message.toLowerCase();
     if (
@@ -258,11 +260,11 @@ export class DailySalesSummaryService {
         }
       }
 
-      // Upsert into DailySalesSummary
+      // Insert into DailySalesSummary
       let processedCount = 0;
       const entries = Array.from(map.values());
 
-      // Deterministic lock ordering: sort by stockItemId asc, then summaryDate asc
+      // Stable insert order (stockItemId, summaryDate)
       entries.sort((a, b) => {
         if (a.stockItemId !== b.stockItemId) {
           return a.stockItemId - b.stockItemId;

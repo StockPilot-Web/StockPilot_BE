@@ -393,7 +393,7 @@ export class PricingService {
       const minimumPrice = PricingEvaluator.calculateMinimumPrice(Number(rec.stockItem.costPrice), minimumMarginPct);
       if (customPrice < minimumPrice) {
         throw new ValidationError(
-          `Custom price ${customPrice.toLocaleString()} is below minimum margin floor ${minimumPrice.toLocaleString()}`
+          `Giá ${customPrice.toLocaleString('vi-VN')} đ thấp hơn giá sàn ${minimumPrice.toLocaleString('vi-VN')} đ (biên lãi tối thiểu ${Math.round(minimumMarginPct * 100)}%)`
         );
       }
 

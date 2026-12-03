@@ -1,3 +1,4 @@
+import { toBusinessDateKey } from '../../common/utils/business-date';
 import { createHash } from 'crypto';
 import { AiInteractionStatus, Prisma, PrismaClient, Role } from '@prisma/client';
 import { prisma as defaultPrisma } from '../../config/db';
@@ -96,10 +97,10 @@ const BASE_INSTRUCTIONS = [
   '     (Ví dụ: "Anh/chị cần em hỗ trợ kiểm tra đơn hàng, xem tồn kho hay việc gì khác không ạ? Em có thể giúp anh/chị ngay đấy ạ!", hoặc "Anh/chị có cần em hỗ trợ thêm gì cho cửa hàng nữa không ạ?").',
   '',
   '3. KHI HỎI VỀ SỐ LIỆU THÁNG TRƯỚC, BẤT KỲ THÁNG NÀO HOẶC SẢN PHẨM BÁN CHẠY THEO THÁNG:',
-  '   - Khối <store_data> đã được nạp ĐẦY ĐỦ 100% SỐ LIỆU THẬT CỦA TẤT CẢ CÁC THÁNG (allMonthsPerformance: Tháng 5, 6, 7, 8, 9, 10, 11/2026 kèm Top sản phẩm bán chạy nhất từng tháng).',
+  '   - Khối <store_data> chứa số liệu thật của mọi tháng có bán hàng (allMonthsPerformance: gồm đơn hoàn thành và lịch sử bán hàng đã nhập, chia theo giờ Việt Nam, kèm Top sản phẩm bán chạy từng tháng).',
   '   - Nếu người dùng hỏi bằng giọng nói bị méo âm (như "thống tóm" -> Tháng 8, "bón chạy" -> Bán chạy), hãy tự động hiểu đúng ý định của chủ cửa hàng.',
   '   - LẤY TOÀN BỘ SỐ LIỆU CHÍNH XÁC từ allMonthsPerformance: Doanh thu thực tế, số đơn hàng, tổng sản phẩm bán ra, lợi nhuận gộp, biên lợi nhuận, và Top 5 sản phẩm bán chạy nhất.',
-  '   - TUYỆT ĐỐI KHÔNG BỊA ĐẶT SỐ LIỆU và KHÔNG BAO GIỜ NÓI LÀ "CHƯA GHI NHẬN" hoặc "KHÔNG BIẾT", vì dữ liệu thật của mọi tháng đều đã có sẵn.',
+  '   - TUYỆT ĐỐI KHÔNG BỊA ĐẶT SỐ LIỆU. Tháng nào không có trong allMonthsPerformance thì nói rõ cửa hàng chưa có dữ liệu bán hàng tháng đó.',
   '   - Luôn đưa ra các nhận xét xu hướng và 2-3 giải pháp chiến lược thực tế cho Chủ cửa hàng (nhập hàng, tối ưu giá, kích cầu).',
   '   - QUY CHUẨN TRÌNH BÀY BẢNG SO SÁNH DOANH SỐ (QUAN TRỌNG):',
   '     + Dùng cấu trúc bảng 4 cột chuẩn: | Chỉ số kinh doanh | [Tháng X] | [Tháng Y] | Chênh lệch / Xu hướng |',
@@ -186,7 +187,7 @@ export class AiDecisionService {
         return null;
       }
 
-      const [orders, movements, items, balances, alerts, pricing] = await Promise.all([
+      const [orders, movements, items, balances, alerts, pricing, history] = await Promise.all([
         p.order.aggregate({ where: { storeId }, _count: true, _max: { updatedAt: true, createdAt: true } }),
         p.stockMovement.aggregate({ where: { storeId }, _count: true, _max: { createdAt: true } }),
         p.stockItem.aggregate({ where: { storeId }, _count: true, _max: { updatedAt: true } }),
@@ -197,6 +198,10 @@ export class AiDecisionService {
         p.pricingRecommendation?.aggregate
           ? p.pricingRecommendation.aggregate({ where: { storeId }, _count: true, _max: { createdAt: true } })
           : Promise.resolve(null),
+        // Imported sales history changes revenue answers too.
+        p.historicalSale?.aggregate
+          ? p.historicalSale.aggregate({ where: { storeId }, _count: true, _max: { createdAt: true } })
+          : Promise.resolve(null),
       ]);
 
       const raw = JSON.stringify({
@@ -206,6 +211,7 @@ export class AiDecisionService {
         b: [balances._sum?.quantity ?? 0, balances._sum?.reservedQuantity ?? 0, balances._max?.updatedAt?.toISOString?.() ?? null],
         a: alerts ? [alerts._count, alerts._max?.updatedAt?.toISOString?.() ?? null] : null,
         p: pricing ? [pricing._count, pricing._max?.createdAt?.toISOString?.() ?? null] : null,
+        h: history ? [history._count, history._max?.createdAt?.toISOString?.() ?? null] : null,
       });
 
       return createHash('sha256').update(raw).digest('hex').slice(0, 16);
@@ -367,12 +373,13 @@ export class AiDecisionService {
           ? this.prisma.order.findMany({
               where: {
                 storeId,
-                status: { in: ['FULFILLED', 'CONFIRMED'] },
+                status: 'FULFILLED',
               },
               select: {
                 id: true,
                 orderNumber: true,
                 createdAt: true,
+                fulfilledAt: true,
                 totalAmount: true,
                 createdById: true,
                 payments: {
@@ -449,7 +456,7 @@ export class AiDecisionService {
       }> = {};
 
       const now = new Date();
-      const todayStr = now.toISOString().slice(0, 10);
+      const todayStr = toBusinessDateKey(now);
       const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
       const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
 
@@ -476,21 +483,56 @@ export class AiDecisionService {
       let totalStaffCompletedOrders = 0;
       let totalStaffRevenue = 0;
 
-      if (Array.isArray(ordersAll)) {
-        for (const o of ordersAll) {
-          const dateStr = o.createdAt.toISOString().slice(0, 10);
-          const ym = o.createdAt.toISOString().slice(0, 7);
+      // Imported sales history counts as sales too (grouped per invoice code and VN day), like the
+      // Analytics screen; it has no cashier, so it never counts toward staff performance.
+      const historyRows = canSeeFinancials
+        ? await this.prisma.historicalSale.findMany({
+            where: { storeId },
+            select: {
+              id: true, source: true, externalOrderId: true, externalSku: true, soldAt: true,
+              quantity: true, totalAmount: true, costPriceSnapshot: true,
+              stockItem: { select: { sku: true, name: true, costPrice: true } },
+            },
+          })
+        : [];
+      const historyOrders = new Map<string, any>();
+      for (const r of historyRows) {
+        const key = r.externalOrderId ? `${r.source}:${r.externalOrderId}:${toBusinessDateKey(r.soldAt)}` : `row:${r.id}`;
+        const order = historyOrders.get(key) ?? {
+          id: -(historyOrders.size + 1), createdAt: r.soldAt, fulfilledAt: r.soldAt, totalAmount: 0,
+          createdById: null, payments: [], items: [], isHistorical: true,
+        };
+        order.totalAmount += Number(r.totalAmount);
+        order.items.push({
+          skuSnapshot: r.stockItem?.sku ?? r.externalSku,
+          nameSnapshot: r.stockItem?.name ?? r.externalSku,
+          quantity: r.quantity,
+          subtotal: r.totalAmount,
+          costPriceSnapshot: r.costPriceSnapshot ?? r.stockItem?.costPrice ?? 0,
+        });
+        historyOrders.set(key, order);
+      }
+      const salesAll: any[] = [...(Array.isArray(ordersAll) ? ordersAll : []), ...historyOrders.values()];
+
+      if (salesAll.length > 0) {
+        for (const o of salesAll) {
+          const soldAt: Date = o.fulfilledAt ?? o.createdAt;
+          // Business day / month in Vietnam time (UTC+7), same as reports.
+          const dateStr = toBusinessDateKey(soldAt);
+          const ym = dateStr.slice(0, 7);
           const oTotal = Number(o.totalAmount);
 
-          if (o.createdById) {
-            if (!staffPerfMap[o.createdById]) {
-              staffPerfMap[o.createdById] = { ordersCount: 0, revenue: 0 };
+          if (!o.isHistorical) {
+            if (o.createdById) {
+              if (!staffPerfMap[o.createdById]) {
+                staffPerfMap[o.createdById] = { ordersCount: 0, revenue: 0 };
+              }
+              staffPerfMap[o.createdById].ordersCount += 1;
+              staffPerfMap[o.createdById].revenue += oTotal;
             }
-            staffPerfMap[o.createdById].ordersCount += 1;
-            staffPerfMap[o.createdById].revenue += oTotal;
+            totalStaffCompletedOrders += 1;
+            totalStaffRevenue += oTotal;
           }
-          totalStaffCompletedOrders += 1;
-          totalStaffRevenue += oTotal;
 
           if (!monthMap[ym]) {
             const [y, m] = ym.split('-');
@@ -514,7 +556,7 @@ export class AiDecisionService {
             todayRevenue += oTotal;
           }
 
-          const is7d = o.createdAt >= sevenDaysAgo;
+          const is7d = soldAt >= sevenDaysAgo;
           if (is7d) {
             orders7dCount += 1;
             revenue7d += oTotal;
@@ -528,7 +570,7 @@ export class AiDecisionService {
             }
           }
 
-          const is30d = o.createdAt >= thirtyDaysAgo;
+          const is30d = soldAt >= thirtyDaysAgo;
           if (is30d) {
             orders30dCount += 1;
             revenue30d += oTotal;
@@ -694,7 +736,7 @@ export class AiDecisionService {
       const grossProfit30d = Math.max(0, revenue30d - cogs30d);
       const margin30dPct = revenue30d > 0 ? `${((grossProfit30d / revenue30d) * 100).toFixed(1)}%` : '0%';
 
-      const slowMovingCount = alerts.filter((a) => a.type === 'SLOW_MOVING').length || 4;
+      const slowMovingCount = alerts.filter((a) => a.type === 'SLOW_MOVING').length;
 
       const formattedStaff = storeUsers.map((u) => {
         const stats = staffPerfMap[u.id] || { ordersCount: 0, revenue: 0 };
@@ -759,8 +801,6 @@ export class AiDecisionService {
 
       const pricingOverview = {
         pendingApprovalCount: pricingRecommendations.length,
-        estimatedMarginUplift: '+18.4%',
-        projectedRevenueGain: '+12.500.000 đ',
         recommendationsSample: pricingRecommendations.slice(0, 15).map((r) => ({
           action: r.action,
           product: r.stockItem ? `${r.stockItem.name} (${r.stockItem.sku})` : undefined,
@@ -773,7 +813,7 @@ export class AiDecisionService {
       const salesAnalytics30DaysReport = analytics30d
         ? {
             period: '30 ngày qua (Khớp màn hình Phân tích & Báo cáo)',
-            strategicSummary: `Biên lợi nhuận gộp toàn kỳ đạt ${analytics30d.profitMargin}% với tổng doanh thu thuần ${analytics30d.netRevenue.toLocaleString('vi-VN')} đ. Hệ thống ghi nhận ${analytics30d.slowMovers?.length || 1} mặt hàng chậm luân chuyển.`,
+            strategicSummary: `Biên lợi nhuận gộp toàn kỳ đạt ${analytics30d.profitMargin}% với tổng doanh thu thuần ${analytics30d.netRevenue.toLocaleString('vi-VN')} đ. Hệ thống ghi nhận ${analytics30d.slowMoverCount ?? analytics30d.slowMovers?.length ?? 0} mặt hàng chậm luân chuyển.`,
             netRevenue: analytics30d.netRevenue,
             netRevenueFormatted: `${analytics30d.netRevenue.toLocaleString('vi-VN')} đ`,
             grossProfit: analytics30d.grossProfit,
@@ -786,7 +826,7 @@ export class AiDecisionService {
             inventoryCostValuation: analytics30d.inventoryCostValuation,
             inventoryCostValuationFormatted: `${analytics30d.inventoryCostValuation.toLocaleString('vi-VN')} đ`,
             totalStockQuantity: analytics30d.totalStockQuantity,
-            slowMovingItemsCount: analytics30d.slowMovers?.length || 1,
+            slowMovingItemsCount: analytics30d.slowMoverCount ?? analytics30d.slowMovers?.length ?? 0,
             topSellingProducts: analytics30d.topSellers?.slice(0, 5) ?? [],
           }
         : undefined;
