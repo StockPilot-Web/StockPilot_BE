@@ -8,6 +8,7 @@ jest.mock('../src/config/db', () => ({
     inventoryBalance: { findMany: jest.fn() },
     orderItem: { groupBy: jest.fn() },
     historicalSale: { groupBy: jest.fn(), findMany: jest.fn() },
+    $queryRaw: jest.fn(),
   },
 }));
 
@@ -17,6 +18,7 @@ describe('AnalyticsService - Dashboard Metrics Calculation', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     (prisma.historicalSale.findMany as jest.Mock).mockResolvedValue([]);
+    ((prisma as any).$queryRaw as jest.Mock).mockResolvedValue([]);
     analyticsService = new AnalyticsService();
   });
 
@@ -101,6 +103,12 @@ describe('AnalyticsService - Dashboard Metrics Calculation', () => {
     (prisma.returnOrder.aggregate as jest.Mock).mockResolvedValue({ _count: { id: 0 }, _sum: { totalRefundAmount: 0 } });
     (prisma.inventoryBalance.findMany as jest.Mock).mockResolvedValue([]);
 
+    const lastYm = new Date(Date.UTC(vnNow.getUTCFullYear(), vnNow.getUTCMonth() - 1, 1)).toISOString().slice(0, 7);
+    // Monthly SQL aggregates, in query order: POS orders, imported history, refunds.
+    ((prisma as any).$queryRaw as jest.Mock)
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ ym: lastYm, amount: '50000', cnt: 2n }])
+      .mockResolvedValueOnce([]);
     const result: any = await analyticsService.getDashboardMetrics(1, { timeRange: 'last_month' });
 
     expect(result.grossRevenue).toBe(50000);
