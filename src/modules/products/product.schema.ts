@@ -5,7 +5,7 @@ const stockItemInputSchema = z.object({
   name: z.string().min(1, 'Tên biến thể không được để trống'),
   barcode: z.string().optional(),
   costPrice: z.coerce.number().min(0, 'Giá vốn không được âm'),
-  sellingPrice: z.coerce.number().min(0, 'Giá bán không được âm'),
+  sellingPrice: z.coerce.number().positive('Giá bán phải lớn hơn 0'),
   minStockLevel: z.coerce.number().int().min(0).default(0),
   maxStockLevel: z.coerce.number().int().min(0).default(1000),
 }).superRefine((item, ctx) => {
@@ -63,7 +63,7 @@ export const updateProductSchema = z.object({
   description: z.string().optional(),
   imageUrl: z.string().optional().or(z.literal('')).nullable(),
   isActive: z.boolean().optional(),
-  salePrice: z.coerce.number().min(0).optional(),
-  sellingPrice: z.coerce.number().min(0).optional(),
+  salePrice: z.coerce.number().positive('Giá bán phải lớn hơn 0').optional(),
+  sellingPrice: z.coerce.number().positive('Giá bán phải lớn hơn 0').optional(),
   costPrice: z.coerce.number().min(0).optional(),
 });

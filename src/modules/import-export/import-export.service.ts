@@ -86,6 +86,17 @@ export class ImportExportService {
     const validItems: typeof items = [];
 
     const seenSkusInPayload = new Set<string>();
+    // Existing SKUs may omit prices (current price is kept); a new SKU needs a selling price > 0.
+    const knownSkus = isStockMode
+      ? new Set<string>()
+      : new Set(
+          (
+            await this.prisma.stockItem.findMany({
+              where: { storeId, sku: { in: items.map((i) => i.sku.trim()) } },
+              select: { sku: true },
+            })
+          ).map((s) => s.sku.trim().toUpperCase())
+        );
     const productMetadata = new Map<string, { productName: string; categoryCode: string }>();
     const categoryMetadata = new Map<string, string>();
     const invalidRowIndices = new Set<number>();
@@ -151,8 +162,26 @@ export class ImportExportService {
         categoryMetadata.set(normalizedCategoryCode, item.categoryName.trim());
       }
 
-      // 2. Validate price relationship (Warning)
-      if (!isStockMode && item.sellingPrice < item.costPrice) {
+      // 2. Selling price must be > 0 for a new SKU (a 0 price sells for free at the POS)
+      if (!isStockMode && !(Number(item.sellingPrice) > 0) && !knownSkus.has(normalizedSku)) {
+        issues.push({
+          row: rowNumber,
+          sku: item.sku,
+          field: 'sellingPrice',
+          severity: 'ERROR',
+          message: `Mã SP ${item.sku} mới phải có giá bán lớn hơn 0`,
+        });
+        hasError = true;
+        invalidRowIndices.add(rowNumber);
+      }
+
+      // 3. Validate price relationship (Warning)
+      if (
+        !isStockMode &&
+        item.sellingPrice !== undefined &&
+        item.costPrice !== undefined &&
+        item.sellingPrice < item.costPrice
+      ) {
         issues.push({
           row: rowNumber,
           sku: item.sku,
@@ -594,8 +623,9 @@ export class ImportExportService {
                     data: {
                       name: item.productName.trim(),
                       barcode: item.barcode || existingSku.barcode,
-                      costPrice: toDecimal(item.costPrice),
-                      sellingPrice: toDecimal(item.sellingPrice),
+                      // Empty or 0 price cells keep the current price instead of overwriting it.
+                      ...(item.costPrice !== undefined ? { costPrice: toDecimal(item.costPrice) } : {}),
+                      ...(Number(item.sellingPrice) > 0 ? { sellingPrice: toDecimal(Number(item.sellingPrice)) } : {}),
                       minStockLevel: item.minStockLevel,
                       maxStockLevel: item.maxStockLevel,
                     },
@@ -631,8 +661,8 @@ export class ImportExportService {
                       sku: item.sku.trim(),
                       name: item.productName.trim(),
                       barcode: item.barcode,
-                      costPrice: toDecimal(item.costPrice),
-                      sellingPrice: toDecimal(item.sellingPrice),
+                      costPrice: toDecimal(item.costPrice ?? 0),
+                      sellingPrice: toDecimal(item.sellingPrice ?? 0),
                       minStockLevel: item.minStockLevel,
                       maxStockLevel: item.maxStockLevel,
                     },

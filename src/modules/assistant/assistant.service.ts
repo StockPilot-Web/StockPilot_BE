@@ -5,6 +5,7 @@ import { toOverviewSummaryView, toSkuDecisionView } from '../decision-engine/dec
 import { toNumber } from '../../common/utils/decimal';
 import { canViewFinancials } from '../../common/utils/role-access';
 import { TaxSupportService } from '../tax-support/tax-support.service';
+import { AnalyticsService } from '../analytics/analytics.service';
 
 function formatVND(n: number): string {
   return Math.round(n).toLocaleString('vi-VN') + ' đ';
@@ -292,60 +293,39 @@ export class AssistantService {
    */
   async explainMonthFinancials(storeId: number, year: number, month: number, viewerRole?: Role) {
     const canSeeFinancials = canViewFinancials(viewerRole);
-    const start = new Date(year, month - 1, 1, 0, 0, 0, 0);
-    const end = new Date(year, month, 1, 0, 0, 0, 0);
-
-    const orders = await this.prisma.order.findMany({
-      where: {
-        storeId,
-        status: { in: ['FULFILLED', 'CONFIRMED'] },
-        createdAt: { gte: start, lt: end },
-      },
-      include: { items: true },
-    });
-
-    const revenue = orders.reduce((sum, o) => sum + toNumber(o.totalAmount), 0);
-    let cogs = 0;
-    let totalUnitsSold = 0;
-    const skuMap: Record<string, { sku: string; name: string; qty: number; revenue: number }> = {};
-
-    orders.forEach((o) => {
-      o.items.forEach((i) => {
-        cogs += toNumber(i.costPriceSnapshot) * i.quantity;
-        totalUnitsSold += i.quantity;
-        if (!skuMap[i.skuSnapshot]) {
-          skuMap[i.skuSnapshot] = { sku: i.skuSnapshot, name: i.nameSnapshot, qty: 0, revenue: 0 };
-        }
-        skuMap[i.skuSnapshot].qty += i.quantity;
-        skuMap[i.skuSnapshot].revenue += toNumber(i.subtotal);
-      });
-    });
-
-    const profit = Math.max(0, revenue - cogs);
-    const marginPct = revenue > 0 ? Number(((profit / revenue) * 100).toFixed(1)) : 0;
-    const topProducts = Object.values(skuMap)
-      .sort((a, b) => b.qty - a.qty)
-      .slice(0, 5);
-
-    // Lấy tháng trước để so sánh tăng trưởng
+    // Same numbers as Analytics & Reports: fulfilled sales + imported history, net of refunds,
+    // months by Vietnam calendar.
+    const monthRange = (y: number, m: number) => {
+      const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+      const mm = String(m).padStart(2, '0');
+      return { timeRange: 'custom', from: `${y}-${mm}-01`, to: `${y}-${mm}-${String(last).padStart(2, '0')}` };
+    };
     let prevYear = year;
     let prevMonth = month - 1;
     if (prevMonth === 0) {
       prevMonth = 12;
       prevYear -= 1;
     }
-    const prevStart = new Date(prevYear, prevMonth - 1, 1, 0, 0, 0, 0);
-    const prevEnd = new Date(prevYear, prevMonth, 1, 0, 0, 0, 0);
+    const analytics = new AnalyticsService();
+    const [current, previous]: any[] = await Promise.all([
+      analytics.getDashboardMetrics(storeId, monthRange(year, month)),
+      analytics.getDashboardMetrics(storeId, monthRange(prevYear, prevMonth)),
+    ]);
 
-    const prevOrders = await this.prisma.order.findMany({
-      where: {
-        storeId,
-        status: { in: ['FULFILLED', 'CONFIRMED'] },
-        createdAt: { gte: prevStart, lt: prevEnd },
-      },
-      select: { totalAmount: true },
-    });
-    const prevRevenue = prevOrders.reduce((sum, o) => sum + toNumber(o.totalAmount), 0);
+    const revenue = toNumber(current.netRevenue);
+    const cogs = toNumber(current.cogs);
+    const totalUnitsSold = Number(current.totalUnitsSold) || 0;
+    const orderCount = Number(current.orderCount) || 0;
+    const profit = toNumber(current.grossProfit);
+    const marginPct = Number(current.profitMargin) || 0;
+    const topProducts = (current.topSellers ?? []).slice(0, 5).map((p: any) => ({
+      sku: p.sku,
+      name: p.name,
+      qty: p.sold,
+      revenue: p.revenue,
+    }));
+
+    const prevRevenue = toNumber(previous.netRevenue);
     const diffRevenue = revenue - prevRevenue;
     const growthPct = prevRevenue > 0 ? Number(((diffRevenue / prevRevenue) * 100).toFixed(1)) : null;
 
@@ -356,7 +336,7 @@ export class AssistantService {
         : `Giảm **${formatVND(Math.abs(diffRevenue))}** (${growthPct}%) so với Tháng ${prevMonth}/${prevYear}.`;
 
     const topItemsText = topProducts.length > 0
-      ? topProducts.map((p, idx) =>
+      ? topProducts.map((p: { sku: string; name: string; qty: number; revenue: number }, idx: number) =>
           canSeeFinancials
             ? `${idx + 1}. **${p.name}** (${p.sku}): Bán **${p.qty.toLocaleString('vi-VN')}** sản phẩm | Doanh thu: **${formatVND(p.revenue)}**`
             : `${idx + 1}. **${p.name}** (${p.sku}): Bán **${p.qty.toLocaleString('vi-VN')}** sản phẩm`
@@ -367,7 +347,7 @@ export class AssistantService {
       `### 📊 BÁO CÁO TOÀN DIỆN THÁNG ${month}/${year}`,
       `- **Tổng doanh thu thực tế:** **${formatVND(revenue)}**`,
       `- **Lợi nhuận gộp ước tính:** **${formatVND(profit)}** (Biên lợi nhuận gộp: **${marginPct}%**)`,
-      `- **Tổng số đơn hàng hoàn tất:** **${orders.length.toLocaleString('vi-VN')}** đơn hàng`,
+      `- **Tổng số đơn hàng hoàn tất:** **${orderCount.toLocaleString('vi-VN')}** đơn hàng`,
       `- **Tổng sản phẩm tiêu thụ:** **${totalUnitsSold.toLocaleString('vi-VN')}** sản phẩm`,
       `- **Giá vốn hàng bán (COGS):** ${formatVND(cogs)}`,
       `- **So sánh với Tháng ${prevMonth}/${prevYear}:** ${compareText}`,
@@ -387,7 +367,7 @@ export class AssistantService {
         cogs,
         profit,
         marginPct,
-        orderCount: orders.length,
+        orderCount,
         totalUnitsSold,
         topProducts,
         comparison: { prevRevenue, diffRevenue, growthPct },
@@ -685,7 +665,7 @@ export class AssistantService {
           storeId,
           order: {
             status: 'FULFILLED',
-            createdAt: { gte: past7Days },
+            fulfilledAt: { gte: past7Days },
           },
         },
       });
@@ -748,28 +728,22 @@ export class AssistantService {
       return restricted();
     }
     if (canSeeFinancials && (asksFinance || q.includes('hôm nay'))) {
+      // Same numbers as Analytics & Reports ("Hôm nay"): Vietnam business day, imported history, net of refunds.
       const now = new Date();
-      const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-      const yesterdayStart = new Date(todayStart.getTime() - 24 * 60 * 60 * 1000);
-
-      const [todayOrders, yesterdayOrders] = await Promise.all([
-        this.prisma.order.findMany({
-          where: { storeId, status: 'FULFILLED', createdAt: { gte: todayStart } },
-          include: { items: true },
-        }),
-        this.prisma.order.findMany({
-          where: { storeId, status: 'FULFILLED', createdAt: { gte: yesterdayStart, lt: todayStart } },
-          include: { items: true },
-        }),
+      const vnKey = (d: Date) => new Date(d.getTime() + 7 * 3600000).toISOString().slice(0, 10);
+      const yesterdayKey = vnKey(new Date(now.getTime() - 24 * 3600000));
+      const analytics = new AnalyticsService();
+      const [today, yesterday]: any[] = await Promise.all([
+        analytics.getDashboardMetrics(storeId, { timeRange: 'today' }),
+        analytics.getDashboardMetrics(storeId, { timeRange: 'custom', from: yesterdayKey, to: yesterdayKey }),
       ]);
-
-      const todayRevenue = todayOrders.reduce((sum, o) => sum + toNumber(o.totalAmount), 0);
-      let todayCost = 0;
-      todayOrders.forEach((o) => o.items.forEach((i) => (todayCost += toNumber(i.costPriceSnapshot) * i.quantity)));
-      const todayProfit = Math.max(0, todayRevenue - todayCost);
-      const todayMargin = todayRevenue > 0 ? Number(((todayProfit / todayRevenue) * 100).toFixed(1)) : 0;
-
-      const yestRevenue = yesterdayOrders.reduce((sum, o) => sum + toNumber(o.totalAmount), 0);
+      const todayRevenue = toNumber(today.netRevenue);
+      const todayCost = toNumber(today.cogs);
+      const todayProfit = toNumber(today.grossProfit);
+      const todayMargin = Number(today.profitMargin) || 0;
+      const todayOrders = { length: Number(today.orderCount) || 0 };
+      const yestRevenue = toNumber(yesterday.netRevenue);
+      const [vy, vm, vd] = vnKey(now).split('-').map(Number);
 
       const diff = todayRevenue - yestRevenue;
       const compareText = yestRevenue === 0
@@ -779,7 +753,7 @@ export class AssistantService {
           : `Giảm **${formatVND(Math.abs(diff))}** so với ngày hôm qua.`;
 
       const answer = [
-        `### 💰 BÁO CÁO TÀI CHÍNH HÔM NAY (${now.getDate()}/${now.getMonth() + 1}/${now.getFullYear()})\n`,
+        `### 💰 BÁO CÁO TÀI CHÍNH HÔM NAY (${vd}/${vm}/${vy})\n`,
         `- **Tổng doanh thu thực tế:** **${formatVND(todayRevenue)}**`,
         `- **Tổng số đơn hàng:** **${todayOrders.length}** đơn`,
         `- **Giá vốn hàng bán (COGS):** ${formatVND(todayCost)}`,

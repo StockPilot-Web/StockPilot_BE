@@ -46,6 +46,7 @@ export class AnalyticsService {
         quantity: row.quantity,
         returnedQuantity: 0,
         subtotal: row.totalAmount,
+        refundableAmount: row.totalAmount,
         refundedAmount: 0,
         costPriceSnapshot: row.costPriceSnapshot ?? row.stockItem?.costPrice ?? 0,
         nameSnapshot: row.stockItem?.name ?? row.externalSku,
@@ -265,7 +266,8 @@ export class AnalyticsService {
 
     for (const order of currentOrders) {
       for (const item of order.items) {
-        const itemGross = toNumber(item.subtotal);
+        // Line revenue after the order discount/tax is spread over lines (same basis as the revenue card).
+        const itemGross = toNumber(item.refundableAmount ?? item.subtotal);
         const itemRefunded = toNumber(item.refundedAmount || 0);
         const itemNetRevenue = Math.max(0, itemGross - itemRefunded);
         const itemQty = item.quantity || 0;
@@ -469,8 +471,8 @@ export class AnalyticsService {
     const chartSeries: Array<{ label: string; date: string; revenue: number; profit: number; orderCount: number }> = [];
 
     if (range === 'today') {
-      // Hourly buckets (6h to 22h VN time) — use fulfilledAt
-      for (let h = 6; h <= 22; h += 2) {
+      // Whole VN day in 2-hour buckets (sales after midnight count too).
+      for (let h = 0; h <= 22; h += 2) {
         const hLabel = `${h}:00`;
         const ordersInHour = currentOrders.filter((o) => {
           const t = o.fulfilledAt ?? o.createdAt;
@@ -478,7 +480,7 @@ export class AnalyticsService {
           return vnHour >= h && vnHour < h + 2;
         });
         const rev = ordersInHour.reduce((sum, o) => {
-          const itemNet = (o.items || []).reduce((s, it) => s + Math.max(0, toNumber(it.subtotal) - toNumber(it.refundedAmount || 0)), 0);
+          const itemNet = (o.items || []).reduce((s, it) => s + Math.max(0, toNumber(it.refundableAmount ?? it.subtotal) - toNumber(it.refundedAmount || 0)), 0);
           return sum + (itemNet > 0 ? itemNet : toNumber(o.totalAmount));
         }, 0);
         let cost = 0;
@@ -512,7 +514,7 @@ export class AnalyticsService {
           return t >= dayStart && t <= dayEnd;
         });
         const rev = ordersInDay.reduce((sum, o) => {
-          const itemNet = (o.items || []).reduce((s, it) => s + Math.max(0, toNumber(it.subtotal) - toNumber(it.refundedAmount || 0)), 0);
+          const itemNet = (o.items || []).reduce((s, it) => s + Math.max(0, toNumber(it.refundableAmount ?? it.subtotal) - toNumber(it.refundedAmount || 0)), 0);
           return sum + (itemNet > 0 ? itemNet : toNumber(o.totalAmount));
         }, 0);
         let cost = 0;
@@ -545,7 +547,7 @@ export class AnalyticsService {
           return t.getUTCFullYear() === y && t.getUTCMonth() === m;
         });
         const rev = ordersInMonth.reduce((sum, o) => {
-          const itemNet = (o.items || []).reduce((s, it) => s + Math.max(0, toNumber(it.subtotal) - toNumber(it.refundedAmount || 0)), 0);
+          const itemNet = (o.items || []).reduce((s, it) => s + Math.max(0, toNumber(it.refundableAmount ?? it.subtotal) - toNumber(it.refundedAmount || 0)), 0);
           return sum + (itemNet > 0 ? itemNet : toNumber(o.totalAmount));
         }, 0);
         let cost = 0;

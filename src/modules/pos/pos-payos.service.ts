@@ -168,6 +168,9 @@ export class PosPayosService {
         storeId,
         id: { in: itemIds },
         isActive: true,
+        // Same rule as cash sales: a discontinued product must not get a QR the customer can pay
+        // (stock could then never be deducted and the paid order would be stuck).
+        product: { isActive: true },
       },
     });
 

@@ -22,8 +22,10 @@ productRouter.put(
   '/:id',
   requireRole('SHOP_OWNER', 'WAREHOUSE_STAFF'),
   (req, _res, next) => {
-    if (req.user?.role === 'WAREHOUSE_STAFF' && Object.prototype.hasOwnProperty.call(req.body ?? {}, 'costPrice')) {
-      return next(new ForbiddenError('Nhân viên kho không được phép thay đổi giá vốn'));
+    // Prices are owner decisions: staff changing the catalog price would bypass the POS price lock.
+    const priceFields = ['costPrice', 'sellingPrice', 'salePrice', 'price'];
+    if (req.user?.role === 'WAREHOUSE_STAFF' && priceFields.some((f) => Object.prototype.hasOwnProperty.call(req.body ?? {}, f))) {
+      return next(new ForbiddenError('Nhân viên kho không được phép thay đổi giá bán hoặc giá vốn'));
     }
     return next();
   },

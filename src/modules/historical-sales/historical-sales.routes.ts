@@ -19,14 +19,14 @@ historicalSalesRouter.use(requireStoreScope);
 // Preview and Commit routes
 historicalSalesRouter.post(
   '/preview',
-  requireRole('SHOP_OWNER', 'WAREHOUSE_STAFF'),
+  requireRole('SHOP_OWNER'), // imported history changes the owner's revenue reports
   validate({ body: historicalSalesPreviewSchema }),
   controller.preview
 );
 
 historicalSalesRouter.post(
   '/commit',
-  requireRole('SHOP_OWNER', 'WAREHOUSE_STAFF'),
+  requireRole('SHOP_OWNER'),
   validate({ body: historicalSalesCommitSchema }),
   idempotency({ operation: 'HISTORICAL_SALES_COMMIT' }),
   controller.commit
