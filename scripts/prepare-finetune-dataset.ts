@@ -1,6 +1,11 @@
 import fs from 'fs';
 import path from 'path';
+import dotenv from 'dotenv';
+import { PrismaClient } from '@prisma/client';
+import { classifyQueryIntent } from '../src/modules/assistant/ai-memory.service';
 import { EXTENDED_DOMAIN_PAIRS } from './finetune-domain-corpus';
+
+dotenv.config();
 
 const SYSTEM_PROMPT =
   'Bạn là Trợ lý AI Cố vấn Bán lẻ thông minh của StockPilot (Pilot AI). Hãy tư vấn chính xác, chuyên nghiệp bằng tiếng Việt dựa trên dữ liệu thực tế của cửa hàng; tuân thủ phân quyền RBAC (không tiết lộ giá vốn/doanh thu/lợi nhuận cho nhân viên kho) và luôn yêu cầu chủ cửa hàng xác nhận trước khi áp dụng thay đổi giá hoặc nhập kho.';
@@ -44,6 +49,97 @@ function sanitizeRecord(user: string, assistant: string): { user: string; assist
   if (NOISE_OR_PII_PATTERN.test(q) || NOISE_OR_PII_PATTERN.test(a)) return null;
   if (/bị ngắt quãng|bỏ ngỏ|không liên quan đến danh mục/i.test(a)) return null;
   return { user: q, assistant: a };
+}
+
+/**
+ * Strict tenant-safety filter for production/raw chat logs (`ai_interactions` & `fine-tune-dataset.jsonl`):
+ * keeps ONLY general static workflow/feature Q&A and rejects any store-specific figures, order codes,
+ * SKUs, dates, contact info, or live inventory/revenue snapshots.
+ */
+function isSafeGeneralRawLog(question: string, answer: string): boolean {
+  if (classifyQueryIntent(question) !== 'STATIC_KNOWLEDGE') return false;
+
+  const combined = `${question}\n${answer}`;
+  if (/xin lỗi|lỗi hệ thống|không thể xử lý|timeout|chưa được cấu hình|hết hạn mức|không được phép|giới hạn phân quyền/i.test(answer)) {
+    return false;
+  }
+  if (/(?:\d{1,3}(?:[.,]\d{3})+|\d+)\s*(?:đ|vnđ|vnd|triệu|nghìn|ngàn|tỷ)\b/i.test(combined)) {
+    return false;
+  }
+  if (/#?(?:POS|ORD|HD|RET|MOMO|PAYOS)[-_ ]?[A-Z0-9]{3,}/i.test(answer)) {
+    return false;
+  }
+  if (/\b(?:SP|SKU)[-_]?\d+\b/i.test(combined)) {
+    return false;
+  }
+  if (/\b\d{1,2}\/\d{1,2}\/\d{2,4}\b|\b\d{4}-\d{2}-\d{2}\b/.test(answer)) {
+    return false;
+  }
+  if (/\b0\d{8,10}\b|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(combined)) {
+    return false;
+  }
+  if (/cửa hàng (?:của )?(?:bạn|anh\/chị) hiện (?:có|đang|đạt)|tổng doanh thu thực tế|giá trị tồn kho|doanh thu thuần|biên lợi nhuận gộp/i.test(answer)) {
+    return false;
+  }
+  if (/^\|.*\|$/m.test(answer) && /\d/.test(answer)) {
+    return false;
+  }
+  return true;
+}
+
+async function loadMysqlInteractions(): Promise<Array<{ user: string; assistant: string }>> {
+  if (!process.env.DATABASE_URL) {
+    console.log('ℹ️  DATABASE_URL chưa cấu hình — bỏ qua bước đọc MySQL ai_interactions.');
+    return [];
+  }
+
+  const prisma = new PrismaClient();
+  try {
+    const rows = await prisma.aiInteraction.findMany({
+      where: {
+        status: 'SUCCESS',
+        questionText: { not: null },
+        responseText: { not: null },
+      },
+      select: {
+        questionText: true,
+        responseText: true,
+        contextSummaryJson: true,
+      },
+      take: 5000,
+      orderBy: { createdAt: 'desc' },
+    });
+
+    const cleanPairs: Array<{ user: string; assistant: string }> = [];
+    let skippedNonChat = 0;
+    let skippedStoreOrNoise = 0;
+
+    for (const row of rows) {
+      const summary = row.contextSummaryJson as { feature?: string } | null;
+      if (summary?.feature && summary.feature !== 'CHAT') {
+        skippedNonChat += 1;
+        continue;
+      }
+      const q = row.questionText || '';
+      const a = row.responseText || '';
+      const sanitized = sanitizeRecord(q, a);
+      if (!sanitized || !isSafeGeneralRawLog(sanitized.user, sanitized.assistant)) {
+        skippedStoreOrNoise += 1;
+        continue;
+      }
+      cleanPairs.push(sanitized);
+    }
+
+    console.log(
+      `🗄️  MySQL ai_interactions: đọc ${rows.length} dòng | bỏ ${skippedNonChat} non-chat, ${skippedStoreOrNoise} dòng chứa số liệu shop/nhiễu | giữ ${cleanPairs.length} câu sạch.`
+    );
+    return cleanPairs;
+  } catch (err) {
+    console.warn('⚠️  Không thể đọc MySQL ai_interactions (tiếp tục với nguồn local):', (err as Error).message);
+    return [];
+  } finally {
+    await prisma.$disconnect();
+  }
 }
 
 /**
@@ -727,7 +823,7 @@ function toRecord(pair: { user: string; assistant: string }): FineTuneRecord {
   };
 }
 
-function main() {
+async function main() {
   const dedupMap = new Map<string, { user: string; assistant: string; source: string }>();
 
   function addPair(user: string, assistant: string, source: string) {
@@ -749,7 +845,13 @@ function main() {
     }
   }
 
-  // 2. Load clean, non-noisy pairs from existing fine-tune-dataset.jsonl
+  // 2. Load clean, general-only pairs directly from MySQL ai_interactions (excluding all shop-specific data)
+  const mysqlPairs = await loadMysqlInteractions();
+  for (const pair of mysqlPairs) {
+    addPair(pair.user, pair.assistant, 'mysql-ai-interactions');
+  }
+
+  // 3. Load clean, non-noisy pairs from existing fine-tune-dataset.jsonl (strictly filtered)
   if (fs.existsSync(RAW_FINETUNE_PATH)) {
     const lines = fs.readFileSync(RAW_FINETUNE_PATH, 'utf8').trim().split('\n');
     for (const line of lines) {
@@ -758,7 +860,9 @@ function main() {
         const parsed = JSON.parse(line) as FineTuneRecord;
         const userMsg = parsed.messages.find((m) => m.role === 'user')?.content || '';
         const assistantMsg = parsed.messages.find((m) => m.role === 'assistant')?.content || '';
-        addPair(userMsg, assistantMsg, 'raw-finetune');
+        if (isSafeGeneralRawLog(userMsg, assistantMsg)) {
+          addPair(userMsg, assistantMsg, 'raw-finetune');
+        }
       } catch {
         // Ignore malformed JSONL line
       }
@@ -800,4 +904,7 @@ function main() {
   console.log('Sources breakdown:', bySource);
 }
 
-main();
+main().catch((err) => {
+  console.error('❌ Lỗi khi tạo bộ dữ liệu fine-tune:', err);
+  process.exit(1);
+});
