@@ -40,7 +40,7 @@ const EVAL_OUT_PATH = path.join(DATA_DIR, 'fine-tune-eval.jsonl');
 
 // Remove noisy voice-STT glitches, off-topic tests, stale tax claims, or ad-hoc dev chat logs.
 const NOISE_OR_PII_PATTERN =
-  /ukraine|israel|ghiền mì gõ|phở bò|mẹ con nâu|chỉnh gió|cửa hòn|hình on|đã được bón|bón vào|bón thống|hóa 17|hãy đòi đợi|chào bọn|ký ốc việt|@gmail\.com|minh hiếu|43 trần cao vân|hiện chưa tích hợp dữ liệu cụ thể về các khoản thuế|chcc?hao|hKho|thực tập cho bán đồ|ờ,\s*hộp|alo |dân thu thông bạc|lợi nhuận đoạt|lợi dụng đọt|đồ đã bóng|hôm nay là ngày|kiot ?việt|biến động của|mua hỡ|ngày sinh của|tình hình kinh tế|dữ liệu thế|nhân viên trần minh hiếu|những sản phẩm bán chạy ở tháng tám|so sánh tháng 6|tháng trước bán được|tháng nào doanh thu|số liệu của tháng 7|số liệu kinh doanh tháng 10|danh thu cho tôi bàn|tôi muốn phân tích dữ liệu tháng 7|hãy tổng quan|tôi muốn\.\.\.|nấu phở|sản phẩm nào sắp hết trong kho|rủi ro đọng vốn|báo cáo doanh thu và lợi nhuận tuần này|bán lỗ hoặc biên lợi nhuận thấp|top 5 sản phẩm bán chạy nhất tuần này|bán chạy trong tháng|chiến dịch kinh doanh tốt nhất|tăng doanh thu và đẩy mạnh bán mì|biên lợi nhuận$|làm sao để thu hút khách|lam sao de tang doanh so|chào bạn|^xin chào!?$|^hello$|chủ nhật|hà hội giá khác|tôi muốn họ tháng 7|lệnh tiền kết cuối ca|lệ tiền các cuối ca|biểu đồ trực quan về số liệu của tháng 8|mặt hàng nào sắp hết trong kho và cần nhập gấp/i;
+  /ukraine|israel|ghiền mì gõ|phở bò|mẹ con nâu|chỉnh gió|cửa hòn|hình on|đã được bón|bón vào|bón thống|hóa 17|hãy đòi đợi|chào bọn|cây ốc việt|phần mềm của bọn|ký ốc việt|@gmail\.com|minh hiếu|43 trần cao vân|hiện chưa tích hợp dữ liệu cụ thể về các khoản thuế|chcc?hao|hKho|thực tập cho bán đồ|ờ,\s*hộp|alo |dân thu thông bạc|lợi nhuận đoạt|lợi dụng đọt|đồ đã bóng|hôm nay là ngày|kiot ?việt|biến động của|mua hỡ|ngày sinh của|tình hình kinh tế|dữ liệu thế|nhân viên trần minh hiếu|những sản phẩm bán chạy ở tháng tám|so sánh tháng 6|tháng trước bán được|tháng nào doanh thu|số liệu của tháng 7|số liệu kinh doanh tháng 10|danh thu cho tôi bàn|tôi muốn phân tích dữ liệu tháng 7|hãy tổng quan|tôi muốn\.\.\.|nấu phở|sản phẩm nào sắp hết trong kho|rủi ro đọng vốn|báo cáo doanh thu và lợi nhuận tuần này|bán lỗ hoặc biên lợi nhuận thấp|top 5 sản phẩm bán chạy nhất tuần này|bán chạy trong tháng|chiến dịch kinh doanh tốt nhất|tăng doanh thu và đẩy mạnh bán mì|biên lợi nhuận$|làm sao để thu hút khách|lam sao de tang doanh so|chào bạn|^xin chào!?$|^hello$|chủ nhật|hà hội giá khác|tôi muốn họ tháng 7|lệnh tiền kết cuối ca|lệ tiền các cuối ca|biểu đồ trực quan về số liệu của tháng 8|mặt hàng nào sắp hết trong kho và cần nhập gấp/i;
 
 function sanitizeRecord(user: string, assistant: string): { user: string; assistant: string } | null {
   const q = user.trim();
@@ -63,7 +63,7 @@ function isSafeGeneralRawLog(question: string, answer: string): boolean {
   if (/xin lỗi|lỗi hệ thống|không thể xử lý|timeout|chưa được cấu hình|hết hạn mức|không được phép|giới hạn phân quyền/i.test(answer)) {
     return false;
   }
-  if (/(?:\d{1,3}(?:[.,]\d{3})+|\d+)\s*(?:đ|vnđ|vnd|triệu|nghìn|ngàn|tỷ)\b/i.test(combined)) {
+  if (/(?:\d{1,3}(?:[.,]\d{3})+|\d+)\s*(?:đ|vnđ|vnd|triệu|nghìn|ngàn|tỷ)(?=$|[\s.,;:!?()[\]])/i.test(combined)) {
     return false;
   }
   if (/#?(?:POS|ORD|HD|RET|MOMO|PAYOS)[-_ ]?[A-Z0-9]{3,}/i.test(answer)) {
