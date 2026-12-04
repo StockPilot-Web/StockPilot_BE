@@ -14,12 +14,17 @@ export class AnalyticsService {
    * counts it. No double counting with POS: history on/after the first POS sale is rejected at import.
    * Missing cost snapshot falls back to the SKU's current cost price.
    */
-  private async loadHistoricalOrders(storeId: number, from: Date, to: Date, withProducts = true) {
+  private async loadHistoricalOrders(storeId: number, from: Date, to: Date, detail: 'full' | 'cost' = 'full') {
     if (!prisma.historicalSale?.findMany) return [];
     const rows: any[] = await prisma.historicalSale.findMany({
       where: { storeId, soldAt: { gte: from, lte: to } },
-      // Totals-only callers (6-month trend) skip the product join.
-      ...(withProducts ? { include: { stockItem: { include: { product: { include: { category: true } } } } } } : {}),
+      // 'cost' (previous period: totals and COGS only) skips the product/category join.
+      include: {
+        stockItem:
+          detail === 'full'
+            ? { include: { product: { include: { category: true } } } }
+            : { select: { costPrice: true, name: true, sku: true } },
+      },
       orderBy: { soldAt: 'asc' },
     });
 
@@ -204,7 +209,7 @@ export class AnalyticsService {
           items: true,
         },
       }),
-      this.loadHistoricalOrders(storeId, prevStartDate, prevEndDate),
+      this.loadHistoricalOrders(storeId, prevStartDate, prevEndDate, 'cost'),
       prisma.returnOrder.aggregate({
         where: {
           storeId,

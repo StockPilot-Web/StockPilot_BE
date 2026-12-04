@@ -28,6 +28,21 @@ export function errorHandler(err: Error, req: Request, res: Response, _next: Nex
     });
   }
 
+  // Overload: no DB connection or transaction slot within the wait limit. Nothing was written
+  // (the transaction never started or was rolled back), so the client may retry the same request.
+  if ((err as any).code === 'P2024' || (err as any).code === 'P2028') {
+    logger.warn('server_busy', { requestId, code: (err as any).code, path: req.originalUrl });
+    res.setHeader('Retry-After', '2');
+    return res.status(503).json({
+      success: false,
+      error: {
+        code: 'SERVER_BUSY',
+        message: 'Hệ thống đang bận, vui lòng thử lại sau giây lát.',
+        requestId,
+      },
+    });
+  }
+
   if ((err as any).code === 'P2002') {
     return res.status(409).json({
       success: false,

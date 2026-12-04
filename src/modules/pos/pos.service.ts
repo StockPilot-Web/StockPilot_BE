@@ -1,7 +1,7 @@
 import { PaymentMethod, PaymentProvider, PaymentStatus, Prisma, PrismaClient } from '@prisma/client';
 import { prisma as defaultPrisma } from '../../config/db';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../common/errors/app-error';
-import { AuditLogService } from '../../common/services/audit-log.service';
+import { AuditLogEntry, AuditLogService } from '../../common/services/audit-log.service';
 import { StockLedgerService } from '../inventory/stock-ledger.service';
 import { BusinessSyncService } from '../../common/services/business-sync.service';
 import { createPosSaleSchema } from './pos.schema';
@@ -26,6 +26,8 @@ export class PosService {
     const aggregatedItems = StockLedgerService.normalizeItems(input.items);
 
     return this.db.$transaction(async (tx) => {
+      // Audit entries are written in one INSERT at the end: shorter transaction under load.
+      const audit: AuditLogEntry[] = [];
       const warehouse = input.warehouseId
         ? await tx.warehouse.findFirst({ where: { id: input.warehouseId, storeId, isActive: true } })
         : await tx.warehouse.findFirst({ where: { storeId, isDefault: true, isActive: true } });
@@ -178,7 +180,7 @@ export class PosService {
         },
       });
 
-      await AuditLogService.create(tx, {
+      audit.push({
         storeId,
         userId,
         action: 'ORDER_CREATED',
@@ -192,7 +194,7 @@ export class PosService {
           source: 'POS',
         },
       });
-      await AuditLogService.create(tx, {
+      audit.push({
         storeId,
         userId,
         action: 'POS_SALE_CREATED',
@@ -206,7 +208,7 @@ export class PosService {
           ...(priceOverrides.length > 0 ? { priceOverrides } : {}),
         },
       });
-      await AuditLogService.create(tx, {
+      audit.push({
         storeId,
         userId,
         action: 'PAYMENT_CREATED',
@@ -220,7 +222,7 @@ export class PosService {
           amount: payment.amount,
         },
       });
-      await AuditLogService.create(tx, {
+      audit.push({
         storeId,
         userId,
         action: 'PAYMENT_PAID',
@@ -254,7 +256,7 @@ export class PosService {
         aggregatedItems
       );
 
-      await AuditLogService.create(tx, {
+      audit.push({
         storeId,
         userId,
         action: 'ORDER_CONFIRMED',
@@ -275,7 +277,7 @@ export class PosService {
         include: { items: true },
       });
 
-      await AuditLogService.create(tx, {
+      audit.push({
         storeId,
         userId,
         action: 'ORDER_FULFILLED',
@@ -289,6 +291,8 @@ export class PosService {
           source: 'POS',
         },
       });
+
+      await AuditLogService.createMany(tx, audit);
 
       return {
         order: fulfilledOrder,

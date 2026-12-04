@@ -189,7 +189,10 @@ function installCompletionHooks(prisma: any, recordId: string, res: Response, ne
   res.json = (body: any) => {
     const statusCode = res.statusCode || 200;
     const responseJson = JSON.parse(JSON.stringify(body));
-    const completion = statusCode < 400
+    // 503 = overloaded before anything was committed: free the key so a retry with it can run.
+    const completion = statusCode === 503
+      ? prisma.idempotencyRequest.delete({ where: { id: recordId } })
+      : statusCode < 400
       ? prisma.idempotencyRequest.update({
           where: { id: recordId },
           data: {
