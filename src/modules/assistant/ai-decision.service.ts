@@ -948,10 +948,22 @@ export class AiDecisionService {
     }
   }
 
-  async chat(storeId: number, question: string, stockItemId: number | undefined, role: Role | undefined, userId?: number) {
+  async chat(
+    storeId: number,
+    question: string,
+    stockItemId: number | undefined,
+    role: Role | undefined,
+    userId?: number,
+    conversationId?: string
+  ) {
+    const cleanConversationId = conversationId?.trim() || undefined;
     const base = await this.rules.answerQuestion(storeId, question, stockItemId, role);
     if (base.answer === FINANCIAL_DATA_RESTRICTED_MESSAGE) {
-      return { ...base, ...(await this.recordRules(storeId, userId, 'CHAT', question, base.answer)) };
+      return {
+        ...base,
+        ...(await this.recordRules(storeId, userId, 'CHAT', question, base.answer, undefined, cleanConversationId)),
+        conversationId: cleanConversationId ?? null,
+      };
     }
     const normalizedQ = normalizeVietnameseVoiceQuery(question);
     const ask = normalizedQ.trim() || 'Phân tích tổng quan';
@@ -970,6 +982,7 @@ export class AiDecisionService {
       const dailyHit = this.lookupDailyCache(cacheBucketKey, fingerprint, ask);
       if (dailyHit) {
         const interactionId = await this.record(storeId, userId, {
+          conversationId: cleanConversationId,
           model: 'StockPilot-Daily-Data-Cache',
           question: ask,
           answer: dailyHit.answer,
@@ -991,6 +1004,7 @@ export class AiDecisionService {
           source: 'AI' as AnswerSource,
           model: 'StockPilot-Daily-Data-Cache',
           interactionId,
+          conversationId: cleanConversationId ?? null,
         };
       }
     }
@@ -1004,6 +1018,7 @@ export class AiDecisionService {
       const matchPct = Math.round(memoryHit.score * 100);
       logger.debug('ai_memory_hit', { matchPct });
       const interactionId = await this.record(storeId, userId, {
+        conversationId: cleanConversationId,
         model: 'StockPilot-Semantic-Cache',
         question: ask,
         answer: memoryHit.item.answer,
@@ -1024,6 +1039,7 @@ export class AiDecisionService {
         source: 'AI' as AnswerSource,
         model: 'StockPilot-Semantic-Cache',
         interactionId,
+        conversationId: cleanConversationId ?? null,
       };
     }
 
@@ -1075,7 +1091,7 @@ export class AiDecisionService {
         '</store_data>',
       ].join('\n'),
       maxOutputTokens: 2500,
-    }, base.answer);
+    }, base.answer, cleanConversationId);
 
     // 2. Lưu cache trong ngày theo fingerprint dữ liệu & tự học FAQ tĩnh tiếng Việt
     if (ai.meta.source === 'AI' && ai.text && ai.text !== base.answer) {
@@ -1088,7 +1104,7 @@ export class AiDecisionService {
         });
       }
     }
-    return { ...base, answer: ai.text, ...ai.meta };
+    return { ...base, answer: ai.text, ...ai.meta, conversationId: cleanConversationId ?? null };
   }
 
   /**
@@ -1174,7 +1190,8 @@ export class AiDecisionService {
     feature: string,
     question: string,
     request: Parameters<OpenAiClient['complete']>[0],
-    rulesAnswer: string
+    rulesAnswer: string,
+    conversationId?: string
   ): Promise<{ text: string; json?: unknown; meta: AiAnswerMeta }> {
     if (!this.llm.available) {
       const fallbackHit = await aiMemoryService.findFallbackAnswer(question, 0.55);
@@ -1182,6 +1199,7 @@ export class AiDecisionService {
         const matchPct = Math.round(fallbackHit.score * 100);
         logger.debug('ai_memory_fallback_hit_disabled', { matchPct });
         const interactionId = await this.record(storeId, userId, {
+          conversationId,
           model: 'StockPilot-Semantic-Cache-Fallback',
           question,
           answer: fallbackHit.item.answer,
@@ -1206,13 +1224,13 @@ export class AiDecisionService {
           },
         };
       }
-      return { text: rulesAnswer, meta: await this.recordRules(storeId, userId, feature, question, rulesAnswer, 'DISABLED') };
+      return { text: rulesAnswer, meta: await this.recordRules(storeId, userId, feature, question, rulesAnswer, 'DISABLED', conversationId) };
     }
     const started = Date.now();
     try {
       const result: LlmResult = await this.llm.complete(request);
       const interactionId = await this.record(storeId, userId, {
-        model: result.model, question, answer: result.text, status: 'SUCCESS', inputTokens: result.inputTokens,
+        conversationId, model: result.model, question, answer: result.text, status: 'SUCCESS', inputTokens: result.inputTokens,
         outputTokens: result.outputTokens, latencyMs: result.latencyMs, summary: { feature, source: 'AI' },
       });
       return { text: result.text, json: result.json, meta: { source: 'AI', model: result.model, interactionId } };
@@ -1226,6 +1244,7 @@ export class AiDecisionService {
         const matchPct = Math.round(fallbackHit.score * 100);
         logger.debug('ai_memory_fallback_hit_error', { matchPct, reason });
         const interactionId = await this.record(storeId, userId, {
+          conversationId,
           model: 'StockPilot-Semantic-Cache-Fallback',
           question,
           answer: fallbackHit.item.answer,
@@ -1252,6 +1271,7 @@ export class AiDecisionService {
       }
 
       const interactionId = await this.record(storeId, userId, {
+        conversationId,
         model: this.llm.model, question, answer: rulesAnswer, status: reason === 'TIMEOUT' ? 'TIMEOUT' : 'FAILED',
         latencyMs: Date.now() - started, summary: { feature, source: 'RULES', fallbackReason: reason },
       });
@@ -1259,8 +1279,17 @@ export class AiDecisionService {
     }
   }
 
-  private async recordRules(storeId: number, userId: number | undefined, feature: string, question: string, answer: string, reason?: LlmFailureReason): Promise<AiAnswerMeta> {
+  private async recordRules(
+    storeId: number,
+    userId: number | undefined,
+    feature: string,
+    question: string,
+    answer: string,
+    reason?: LlmFailureReason,
+    conversationId?: string
+  ): Promise<AiAnswerMeta> {
     const interactionId = await this.record(storeId, userId, {
+      conversationId,
       model: RULES_MODEL, question, answer, status: 'SUCCESS', summary: { feature, source: 'RULES', ...(reason ? { fallbackReason: reason } : {}) },
     });
     return { source: 'RULES', model: RULES_MODEL, ...(reason ? { fallbackReason: reason } : {}), interactionId };
@@ -1270,6 +1299,7 @@ export class AiDecisionService {
     storeId: number,
     userId: number | undefined,
     entry: {
+      conversationId?: string;
       model: string; question: string; answer: string; status: AiInteractionStatus; inputTokens?: number; outputTokens?: number;
       latencyMs?: number; summary: Record<string, unknown>;
     }
@@ -1277,9 +1307,17 @@ export class AiDecisionService {
     try {
       const row = await this.prisma.aiInteraction.create({
         data: {
-          storeId, userId: userId ?? null, model: entry.model, questionText: entry.question.slice(0, 2000),
-          responseText: entry.answer, status: entry.status, inputTokens: entry.inputTokens ?? 0, outputTokens: entry.outputTokens ?? 0,
-          latencyMs: entry.latencyMs ?? null, contextSummaryJson: entry.summary as Prisma.InputJsonObject,
+          storeId,
+          userId: userId ?? null,
+          ...(entry.conversationId ? { conversationId: entry.conversationId } : {}),
+          model: entry.model,
+          questionText: entry.question.slice(0, 2000),
+          responseText: entry.answer,
+          status: entry.status,
+          inputTokens: entry.inputTokens ?? 0,
+          outputTokens: entry.outputTokens ?? 0,
+          latencyMs: entry.latencyMs ?? null,
+          contextSummaryJson: entry.summary as Prisma.InputJsonObject,
         },
         select: { id: true },
       });

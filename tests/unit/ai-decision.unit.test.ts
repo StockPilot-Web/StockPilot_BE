@@ -128,6 +128,23 @@ describe('AiDecisionService', () => {
       expect(result.answer).toBe(FINANCIAL_DATA_RESTRICTED_MESSAGE);
       expect(llm.complete).not.toHaveBeenCalled();
     });
+
+    it('persists conversationId on aiInteraction when provided', async () => {
+      const { service, llm, prisma } = makeService();
+      llm.complete.mockResolvedValue(llmOk('AI THREAD ANSWER'));
+
+      const result = await service.chat(1, 'Tồn kho thế nào?', undefined, 'SHOP_OWNER', 7, 'conv-abc-123');
+
+      expect(result).toMatchObject({ answer: 'AI THREAD ANSWER', source: 'AI', conversationId: 'conv-abc-123' });
+      expect(prisma.aiInteraction.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          storeId: 1,
+          userId: 7,
+          conversationId: 'conv-abc-123',
+        }),
+        select: { id: true },
+      });
+    });
   });
 
   describe('suggestActions', () => {

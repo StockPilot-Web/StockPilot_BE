@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
+import { Prisma } from '@prisma/client';
 import { AiDecisionService } from './ai-decision.service';
-import { explainSkuQuerySchema } from './assistant.schema';
+import { conversationParamSchema, explainSkuQuerySchema } from './assistant.schema';
 import { FINANCIAL_DATA_RESTRICTED_MESSAGE } from './assistant.service';
 import { prisma } from '../../config/db';
 import { env } from '../../config/env';
@@ -85,7 +86,7 @@ export class AssistantController {
   chat = async (req: Request, res: Response, next: NextFunction) => {
     try {
       const storeId = req.user!.storeId!;
-      const { question, stockItemId } = req.body;
+      const { question, stockItemId, conversationId } = req.body;
       const q = (question || '').trim();
 
       if (req.user?.role === 'WAREHOUSE_STAFF') {
@@ -98,6 +99,7 @@ export class AssistantController {
             success: true,
             data: {
               id: 'staff-guard',
+              conversationId: conversationId ?? null,
               answer: FINANCIAL_DATA_RESTRICTED_MESSAGE,
               actionLinks: [],
               meta: null,
@@ -109,12 +111,20 @@ export class AssistantController {
       }
 
       await assertAiQuota(storeId);
-      const result = await this.service.chat(storeId, q, stockItemId ? Number(stockItemId) : undefined, req.user!.role, req.user?.userId);
+      const result = await this.service.chat(
+        storeId,
+        q,
+        stockItemId ? Number(stockItemId) : undefined,
+        req.user!.role,
+        req.user?.userId,
+        conversationId
+      );
 
       return res.status(200).json({
         success: true,
         data: {
           id: result.interactionId ?? `local-${Date.now()}`,
+          conversationId: result.conversationId ?? conversationId ?? null,
           answer: result.answer,
           actionLinks: result.actionLinks || [],
           meta: result.dataSnapshot || null,
@@ -146,28 +156,86 @@ export class AssistantController {
   getHistory = async (req: Request, res: Response, next: NextFunction) => {
     try {
       const storeId = req.user!.storeId!;
-      const limit = Math.min(50, Math.max(1, parseInt(req.query.limit as string) || 20));
+      const limit = Math.min(200, Math.max(1, parseInt(req.query.limit as string) || 50));
 
       const interactions = await prisma.aiInteraction.findMany({
         where: { storeId, userId: req.user!.userId },
         orderBy: { createdAt: 'desc' },
         take: limit * 4,
-        select: { id: true, model: true, questionText: true, responseText: true, status: true, contextSummaryJson: true, createdAt: true },
+        select: {
+          id: true,
+          conversationId: true,
+          model: true,
+          questionText: true,
+          responseText: true,
+          status: true,
+          contextSummaryJson: true,
+          createdAt: true,
+        },
       });
 
       const chatTurns = interactions
         .filter((item) => {
-          const feature = (item.contextSummaryJson as { feature?: string } | null)?.feature;
-          return !feature || feature === 'CHAT';
+          const summary = item.contextSummaryJson as { feature?: string; hiddenFromHistory?: boolean } | null;
+          const feature = summary?.feature;
+          return (!feature || feature === 'CHAT') && !summary?.hiddenFromHistory;
         })
         .slice(0, limit)
         .map(({ contextSummaryJson, ...item }) => ({
           ...item,
           id: item.id.toString(),
+          conversationId: item.conversationId ?? null,
           source: (contextSummaryJson as { source?: string } | null)?.source === 'AI' ? 'AI' : 'RULES',
         }));
 
       return res.status(200).json({ success: true, data: chatTurns });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  /**
+   * Hides one conversation from the user's chat sidebar without deleting ai_interactions rows,
+   * keeping daily quota accounting and token telemetry intact.
+   */
+  deleteConversation = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const storeId = req.user!.storeId!;
+      const userId = req.user!.userId!;
+      const { conversationId } = conversationParamSchema.parse(req.params);
+      const targetConversationId = conversationId === 'legacy' ? null : conversationId;
+
+      const rows = await prisma.aiInteraction.findMany({
+        where: { storeId, userId, conversationId: targetConversationId },
+        select: { id: true, contextSummaryJson: true },
+      });
+
+      const chatRows = rows.filter((row) => {
+        const summary = row.contextSummaryJson as { feature?: string; hiddenFromHistory?: boolean } | null;
+        return (!summary?.feature || summary.feature === 'CHAT') && !summary?.hiddenFromHistory;
+      });
+
+      if (chatRows.length > 0) {
+        await prisma.$transaction(async (tx) => {
+          for (const row of chatRows) {
+            const currentSummary =
+              row.contextSummaryJson && typeof row.contextSummaryJson === 'object' && !Array.isArray(row.contextSummaryJson)
+                ? (row.contextSummaryJson as Record<string, unknown>)
+                : {};
+            await tx.aiInteraction.update({
+              where: { id: row.id },
+              data: {
+                contextSummaryJson: {
+                  ...currentSummary,
+                  hiddenFromHistory: true,
+                } as Prisma.InputJsonObject,
+              },
+            });
+          }
+        });
+      }
+
+      return res.status(200).json({ success: true, data: { archivedCount: chatRows.length } });
     } catch (error) {
       next(error);
     }

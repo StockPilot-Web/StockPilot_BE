@@ -4,7 +4,7 @@ import { AssistantController } from './assistant.controller';
 import { authMiddleware } from '../../common/middleware/auth';
 import { requireStoreScope, requireRole } from '../../common/middleware/rbac';
 import { validate } from '../../common/middleware/validate';
-import { assistantChatBodySchema, explainSkuQuerySchema } from './assistant.schema';
+import { assistantChatBodySchema, conversationParamSchema, explainSkuQuerySchema } from './assistant.schema';
 
 export const assistantRouter = Router();
 const controller = new AssistantController();
@@ -54,6 +54,14 @@ assistantRouter.get(
   '/history',
   requireRole('SHOP_OWNER'),
   controller.getHistory
+);
+
+// Archive / hide one conversation from the user's chat history (keeps ai_interactions rows for quota & telemetry)
+assistantRouter.delete(
+  '/conversations/:conversationId',
+  requireRole('SHOP_OWNER'),
+  validate({ params: conversationParamSchema }),
+  controller.deleteConversation
 );
 
 // Transcribe speech using Groq Whisper API
