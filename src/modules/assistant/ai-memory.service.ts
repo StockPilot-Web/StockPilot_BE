@@ -192,6 +192,8 @@ export function classifyQueryIntent(question: string): QueryIntent {
     /\b(thừa hàng|thua hang|tồn nhiều|ton nhieu|nhiều tồn|nhieu ton|tồn thấp|ton thap|bán chậm|ban cham|chậm luân chuyển|cham luan chuyen)\b/i,
   ];
 
+  const hasTimeContext = timePatterns.some((p) => p.test(raw) || p.test(unaccented));
+
   // Check 2: Strong Static Guide / How-To indicators take precedence over isolated metric words
   // E.g. "Hướng dẫn xuất báo cáo tồn kho ra file excel" is a tutorial, not asking for live inventory balance.
   const guidePatterns = [
@@ -218,9 +220,23 @@ export function classifyQueryIntent(question: string): QueryIntent {
     }
   }
 
-  for (const pattern of timePatterns) {
-    if (pattern.test(raw) || pattern.test(unaccented)) return 'DYNAMIC_REALTIME';
+  // Explanatory / conceptual questions ("tồn khả dụng là gì", "phân biệt DRAFT và CONFIRMED",
+  // "tại sao nhân viên không sửa được giá") map to static FAQs unless they reference live metrics/periods.
+  const conceptGuidePatterns = [
+    /\b(là gì|la gi|ý nghĩa|y nghia|phân biệt|phan biet|khác gì|khac gi|khác nhau|khac nhau|tại sao|tai sao|vì sao|vi sao)\b/i,
+  ];
+  const volatileQueryPatterns = [
+    /\b(bao nhiêu|bao nhieu|top\s*\d+|bán chạy nhất|ban chay nhat|bán chậm nhất|ban cham nhat|cao nhất|cao nhat|thấp nhất|thap nhat|mặt hàng nào|mat hang nao|sản phẩm nào|san pham nao|đơn nào|don nao)\b/i,
+    /(doanh thu|lợi nhuận|tồn kho).*(tăng|giảm)/i,
+    /\bsp\d+\b/i,
+  ];
+  const isConceptGuide = conceptGuidePatterns.some((p) => p.test(raw) || p.test(unaccented));
+  const isVolatileQuery = volatileQueryPatterns.some((p) => p.test(raw) || p.test(unaccented));
+  if (isConceptGuide && !hasTimeContext && !isVolatileQuery) {
+    return 'STATIC_KNOWLEDGE';
   }
+
+  if (hasTimeContext) return 'DYNAMIC_REALTIME';
   for (const pattern of metricPatterns) {
     if (pattern.test(raw) || pattern.test(unaccented)) return 'DYNAMIC_REALTIME';
   }

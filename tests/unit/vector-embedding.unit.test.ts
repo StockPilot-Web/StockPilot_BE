@@ -63,6 +63,8 @@ describe('Enterprise AI Vector & Intent Architecture Tests', () => {
       expect(classifyQueryIntent('Hôm nay bán được bao nhiêu đơn?')).toBe('DYNAMIC_REALTIME');
       expect(classifyQueryIntent('Tồn kho còn bao nhiêu sản phẩm?')).toBe('DYNAMIC_REALTIME');
       expect(classifyQueryIntent('Doanh thu tháng này thế nào?')).toBe('DYNAMIC_REALTIME');
+      expect(classifyQueryIntent('Top 5 sản phẩm bán chạy nhất tuần này là gì?')).toBe('DYNAMIC_REALTIME');
+      expect(classifyQueryIntent('Tại sao doanh thu tháng này giảm?')).toBe('DYNAMIC_REALTIME');
       expect(classifyQueryIntent('Đơn hàng mới nhất vừa bán')).toBe('DYNAMIC_REALTIME');
       expect(classifyQueryIntent('Sản phẩm nào đang bị hết hàng?')).toBe('DYNAMIC_REALTIME');
       expect(isDynamicStoreQuery('Hôm nay doanh thu bao nhiêu?')).toBe(true);
@@ -74,6 +76,9 @@ describe('Enterprise AI Vector & Intent Architecture Tests', () => {
       expect(classifyQueryIntent('Cài đặt thanh toán mã QR PayOS')).toBe('STATIC_KNOWLEDGE');
       expect(classifyQueryIntent('Xuất báo cáo tồn kho ra file excel')).toBe('STATIC_KNOWLEDGE');
       expect(classifyQueryIntent('Phân quyền giữa chủ cửa hàng và nhân viên kho')).toBe('STATIC_KNOWLEDGE');
+      expect(classifyQueryIntent('Phân biệt trạng thái DRAFT và FULFILLED của đơn hàng')).toBe('STATIC_KNOWLEDGE');
+      expect(classifyQueryIntent('Tồn khả dụng là gì?')).toBe('STATIC_KNOWLEDGE');
+      expect(classifyQueryIntent('Tại sao nhân viên kho không sửa được giá bán trên POS?')).toBe('STATIC_KNOWLEDGE');
       expect(isDynamicStoreQuery('Cách kết nối máy quét mã vạch')).toBe(false);
     });
 
