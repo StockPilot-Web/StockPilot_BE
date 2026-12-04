@@ -20,7 +20,6 @@ import { TwoFactorService } from '../../common/services/two-factor.service';
 import { isValidTenantCode, normalizeTenantCode } from '../../common/utils/tenant-slug';
 import { SignupEmailPolicyService } from '../../common/services/signup-email-policy.service';
 import { sendPasswordResetOtpEmail, sendRegisterOtpEmail } from '../../common/services/email.service';
-import { sendPasswordResetOtpSms } from '../../common/services/sms.service';
 import { TurnstileService } from '../../common/services/turnstile.service';
 
 export class AuthService {
@@ -581,7 +580,8 @@ export class AuthService {
         },
       });
 
-      if (input.phone !== undefined && updated.storeId !== null) {
+      // The store phone is shared store data (receipts, password recovery): only the owner may change it.
+      if (input.phone !== undefined && updated.storeId !== null && updated.role === 'SHOP_OWNER') {
         await tx.store.update({
           where: { id: updated.storeId },
           data: { phone: input.phone.trim() },
@@ -614,10 +614,12 @@ export class AuthService {
       const localPhone = rawDigits.startsWith('84') ? '0' + rawDigits.slice(2) : rawDigits;
       const internationalPhone = rawDigits.startsWith('0') ? '84' + rawDigits.slice(1) : rawDigits;
 
-      // Tìm user theo số điện thoại cửa hàng đã đăng ký (hoặc khớp 9 số cuối)
+      // The store phone belongs to the owner: recovery by phone only reaches the SHOP_OWNER account and
+      // only on an exact match (all staff share the store phone; a partial match could pick anyone).
       return this.prisma.user.findFirst({
         where: {
           isActive: true,
+          role: 'SHOP_OWNER',
           store: {
             isActive: true,
             OR: [
@@ -625,10 +627,10 @@ export class AuthService {
               { phone: cleaned },
               { phone: localPhone },
               { phone: `+${internationalPhone}` },
-              { phone: { contains: localPhone.slice(-9) } },
             ],
           },
         },
+        orderBy: { id: 'asc' },
         include: { store: true },
       });
     }
@@ -672,25 +674,15 @@ export class AuthService {
 
     let sendResult = { sent: false, simulated: false };
 
-    if (input.email) {
-      // Gửi email chứa mã OTP về Gmail
-      const emailResult = await sendPasswordResetOtpEmail({
-        to: user.email,
-        name: user.fullName,
-        otp,
-        expiresMinutes: 15,
-      });
-      sendResult = { sent: emailResult.sent, simulated: emailResult.simulated || false };
-    } else if (input.phone) {
-      // Gửi SMS chứa mã OTP đến số điện thoại
-      const smsResult = await sendPasswordResetOtpSms({
-        phone: input.phone,
-        name: user.fullName,
-        otp,
-        expiresMinutes: 15,
-      });
-      sendResult = { sent: smsResult.sent, simulated: smsResult.simulated || false };
-    }
+    // The OTP always goes to the account's own Gmail over SMTP (also when the request came by phone):
+    // never to a number or address typed by the requester.
+    const emailResult = await sendPasswordResetOtpEmail({
+      to: user.email,
+      name: user.fullName,
+      otp,
+      expiresMinutes: 15,
+    });
+    sendResult = { sent: emailResult.sent, simulated: emailResult.simulated || false };
 
     if (process.env.NODE_ENV !== 'production') {
       publicResult.resetToken = rawToken;
