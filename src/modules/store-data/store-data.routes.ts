@@ -1,6 +1,8 @@
 import { NextFunction, Request, Response, Router } from 'express';
 import rateLimit from 'express-rate-limit';
+import { z } from 'zod';
 import { env } from '../../config/env';
+import { validate } from '../../common/middleware/validate';
 import { authMiddleware } from '../../common/middleware/auth';
 import { requireRole, requireStoreScope } from '../../common/middleware/rbac';
 import { StoreDataService } from './store-data.service';
@@ -24,17 +26,25 @@ const exportLimiter =
 storeDataRouter.use(authMiddleware);
 storeDataRouter.use(requireStoreScope);
 
-storeDataRouter.get('/export', requireRole('SHOP_OWNER'), exportLimiter, async (req: Request, res: Response, next: NextFunction) => {
+const exportQuerySchema = z.object({ format: z.enum(['xlsx', 'json']).default('xlsx') });
+
+storeDataRouter.get('/export', requireRole('SHOP_OWNER'), validate({ query: exportQuerySchema }), exportLimiter, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const storeId = req.user!.storeId!;
-    const data = await service.exportStore(storeId, req.user!.userId, {
-      ipAddress: req.ip ?? null,
-      userAgent: req.headers['user-agent']?.slice(0, 255) ?? null,
-    });
-    const fileName = `stockpilot-${data.store.code}-${data.exportedAt.slice(0, 10)}.json`;
-    res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
-    return res.status(200).send(JSON.stringify(data, null, 2));
+    const format = req.query.format as 'xlsx' | 'json';
+    const out = await service.exportStore(
+      storeId,
+      req.user!.userId,
+      { ipAddress: req.ip ?? null, userAgent: req.headers['user-agent']?.slice(0, 255) ?? null },
+      format
+    );
+    res.setHeader(
+      'Content-Type',
+      out.format === 'xlsx' ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'application/json; charset=utf-8'
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="${out.fileName}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(200).send(out.body);
   } catch (error) {
     return next(error);
   }
