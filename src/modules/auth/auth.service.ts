@@ -890,9 +890,23 @@ export class AuthService {
     }
 
     const newPasswordHash = await hashPassword(input.newPassword);
-    await this.prisma.user.update({
-      where: { id: userId },
-      data: { passwordHash: newPasswordHash },
+    // A changed password must end every existing session (a stolen device stays logged out), audited.
+    await this.prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: userId },
+        data: { passwordHash: newPasswordHash },
+      });
+      await tx.authSession.updateMany({
+        where: { userId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      await AuditLogService.create(tx, {
+        storeId: user.storeId,
+        userId,
+        action: 'PASSWORD_CHANGED',
+        entityType: 'USER',
+        entityId: userId,
+      });
     });
 
     return { success: true, message: 'Đổi mật khẩu thành công' };
