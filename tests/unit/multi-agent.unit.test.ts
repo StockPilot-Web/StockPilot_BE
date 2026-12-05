@@ -31,6 +31,13 @@ describe('Multi-Agent System (Tier 1 AI)', () => {
       expect(RouterAgent.classify('Xin chào, bạn tên là gì?')).toBe('GENERAL_CHAT');
       expect(RouterAgent.classify('Hôm nay là thứ mấy?')).toBe('GENERAL_CHAT');
     });
+
+    it('hỗ trợ tiếng Việt không dấu và viết tắt phổ biến', () => {
+      expect(RouterAgent.classify('kiem tra ton kho sp sap het')).toBe('INVENTORY');
+      expect(RouterAgent.classify('dt thang nay va gia von')).toBe('PRICING_FINANCE');
+      expect(RouterAgent.classify('ton kho nhieu qua nen giam gia khong')).toBe('BUSINESS_STRATEGY');
+      expect(RouterAgent.classify('xem giup toi cai nay sao roi')).toBe('GENERAL_CHAT');
+    });
   });
 
   describe('InventoryAgent', () => {
