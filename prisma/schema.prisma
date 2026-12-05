@@ -196,6 +196,7 @@ model User {
   email        String   @unique @db.VarChar(255)
   passwordHash String   @db.VarChar(255)
   fullName     String   @db.VarChar(255)
+  avatarUrl    String?  @db.VarChar(1000)
   role         Role     @default(SHOP_OWNER)
   isActive     Boolean  @default(true)
   storeId      Int?
