@@ -63,7 +63,6 @@ export const logoutSchema = z.object({
 
 export const updateProfileSchema = z.object({
   fullName: z.string().trim().min(2, 'Họ tên phải có ít nhất 2 ký tự').optional(),
-  avatarUrl: z.string().trim().max(1000, 'URL ảnh đại diện quá dài').nullable().optional(),
   phone: z
     .string()
     .trim()
