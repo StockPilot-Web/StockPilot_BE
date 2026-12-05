@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import { PaymentMethod, PaymentProvider, PaymentStatus, Prisma, PrismaClient } from '@prisma/client';
 import { PayOS } from '@payos/node';
 import { prisma as defaultPrisma } from '../../config/db';
-import { InsufficientStockError, NotFoundError, ValidationError } from '../../common/errors/app-error';
+import { ConflictError, InsufficientStockError, NotFoundError, ValidationError } from '../../common/errors/app-error';
 import { SecretEncryptionService } from '../../common/services/secret-encryption.service';
 import { PAYOS_CONFIG_UNREADABLE_MESSAGE } from '../store-payment-config/store-payment-config.service';
 import { StockLedgerService } from '../inventory/stock-ledger.service';
@@ -138,7 +138,18 @@ export class PosPayosService {
    * Tạo link thanh toán PayOS VietQR cho đơn hàng POS
    * Giá bán và tổng tiền được tính toán ĐỘC QUYỀN trên backend từ Database
    */
-  async createPaymentLink(storeId: number, userId: number, input: CreatePayosLinkInput) {
+  async createPaymentLink(storeId: number, userId: number, input: CreatePayosLinkInput, clientRequestKey?: string) {
+    if (clientRequestKey) {
+      const existing = await this.db.order.findFirst({
+        where: { storeId, clientRequestKey },
+        include: { payments: true },
+      });
+      const savedResponse = (existing?.payments[0]?.metadataJson as any)?.paymentResponse;
+      if (savedResponse) return savedResponse;
+      if (existing) {
+        throw new ConflictError('Yêu cầu PayOS trước đó đang chờ đối soát; không tạo thêm payment mới');
+      }
+    }
     // 1. Kiểm tra cấu hình PayOS của cửa hàng
     const creds = await this.getStorePayosCredentials(storeId);
     if (!creds) {
@@ -271,6 +282,7 @@ export class PosPayosService {
     const order = await this.db.order.create({
       data: {
         storeId,
+        clientRequestKey,
         orderNumber,
         status: 'DRAFT',
         customerName: input.customerName || 'Khách lẻ',
@@ -287,6 +299,7 @@ export class PosPayosService {
         payments: {
           create: {
             storeId,
+            clientRequestKey,
             provider: PaymentProvider.PAYOS,
             method: PaymentMethod.PAYOS,
             amount: totalAmount,
@@ -362,7 +375,7 @@ export class PosPayosService {
           const recQrImageUrl = reconciledData.qrCode
             ? `https://api.qrserver.com/v1/create-qr-code/?size=350x350&data=${encodeURIComponent(reconciledData.qrCode)}`
             : '';
-          return {
+          const response = {
             orderId: order.id,
             orderNumber: order.orderNumber,
             orderCode,
@@ -376,6 +389,18 @@ export class PosPayosService {
             checkoutUrl: reconciledData.checkoutUrl,
             status: 'PENDING',
           };
+          await this.db.payment.updateMany({
+            where: { orderId: order.id, provider: PaymentProvider.PAYOS },
+            data: {
+              metadataJson: {
+                orderCode,
+                source: 'POS_PAYOS',
+                warehouseId: warehouse.id,
+                paymentResponse: response,
+              },
+            },
+          });
+          return response;
         }
 
         // Khi kết quả từ PayOS là không chắc chắn: KHÔNG XÓA đơn hàng/payment để tránh mất dấu giao dịch nếu khách hàng quét mã hoặc Webhook đến sau!
@@ -411,7 +436,7 @@ export class PosPayosService {
           ? `https://img.vietqr.io/image/${payosData.bin}-${payosData.accountNumber}-compact2.png?amount=${totalNumber}&addInfo=${encodeURIComponent(description)}&accountName=${encodeURIComponent(payosData.accountName)}`
           : '');
 
-    return {
+    const response = {
       orderId: order.id,
       orderNumber: order.orderNumber,
       orderCode,
@@ -425,6 +450,18 @@ export class PosPayosService {
       checkoutUrl: payosData.checkoutUrl,
       status: 'PENDING',
     };
+    await this.db.payment.updateMany({
+      where: { orderId: order.id, provider: PaymentProvider.PAYOS },
+      data: {
+        metadataJson: {
+          orderCode,
+          source: 'POS_PAYOS',
+          warehouseId: warehouse.id,
+          paymentResponse: response,
+        },
+      },
+    });
+    return response;
   }
 
   /**

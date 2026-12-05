@@ -4,7 +4,7 @@ import path from 'path';
 import crypto from 'crypto';
 import { v2 as cloudinary } from 'cloudinary';
 import { logger } from '../../common/logger';
-import { ConflictError, InternalServerError } from '../../common/errors/app-error';
+import { InternalServerError } from '../../common/errors/app-error';
 
 const LOCAL_UPLOAD_DIR = path.resolve(process.cwd(), 'data/uploads');
 const TMP_UPLOAD_DIR = path.join(os.tmpdir(), 'stockpilot-uploads');

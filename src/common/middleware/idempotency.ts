@@ -306,6 +306,15 @@ async function recoverCommittedOutcome(
     };
   }
 
+  if (operation === 'POS_PAYOS_CREATE' || operation === 'POS_MOMO_CREATE') {
+    const order = await prisma.order.findFirst({
+      where: { storeId, clientRequestKey: effectKey },
+      include: { payments: true },
+    });
+    const response = order?.payments?.[0]?.metadataJson?.paymentResponse;
+    return response ? { statusCode: 201, responseJson: { success: true, message: 'Payment create recovered', data: response } } : null;
+  }
+
   if (operation === 'RETURN_CREATE') {
     const returnOrder = await prisma.returnOrder.findFirst({
       where: { storeId, clientRequestKey: effectKey },

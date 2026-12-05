@@ -33,7 +33,8 @@ export class PosController {
       const result = await payosService.createPaymentLink(
         req.user!.storeId!,
         req.user!.userId,
-        req.body
+        req.body,
+        (req as any).idempotencyContext?.effectKey
       );
 
       return res.status(201).json({
@@ -78,7 +79,8 @@ export class PosController {
       const result = await momoService.createPayment(
         req.user!.storeId!,
         req.user!.userId,
-        req.body
+        req.body,
+        (req as any).idempotencyContext?.effectKey
       );
 
       return res.status(201).json({

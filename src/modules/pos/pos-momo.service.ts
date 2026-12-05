@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { PaymentMethod, PaymentProvider, PaymentStatus, Prisma, PrismaClient } from '@prisma/client';
 import { prisma as defaultPrisma } from '../../config/db';
-import { NotFoundError, ValidationError } from '../../common/errors/app-error';
+import { ConflictError, NotFoundError, ValidationError } from '../../common/errors/app-error';
 import { StockLedgerService } from '../inventory/stock-ledger.service';
 import { BusinessSyncService } from '../../common/services/business-sync.service';
 import { SecretEncryptionService } from '../../common/services/secret-encryption.service';
@@ -55,7 +55,18 @@ export class PosMomoService {
   /**
    * Tạo yêu cầu thanh toán MoMo QR Code
    */
-  async createPayment(storeId: number, userId: number, input: CreateMomoLinkInput) {
+  async createPayment(storeId: number, userId: number, input: CreateMomoLinkInput, clientRequestKey?: string) {
+    if (clientRequestKey) {
+      const existing = await this.db.order.findFirst({
+        where: { storeId, clientRequestKey },
+        include: { payments: true },
+      });
+      const savedResponse = (existing?.payments[0]?.metadataJson as any)?.paymentResponse;
+      if (savedResponse) return savedResponse;
+      if (existing) {
+        throw new ConflictError('Yêu cầu MoMo trước đó đang chờ đối soát; không tạo thêm payment mới');
+      }
+    }
     // 1. Tìm kho hàng
     const warehouse = input.warehouseId
       ? await this.db.warehouse.findFirst({ where: { id: input.warehouseId, storeId, isActive: true } })
@@ -163,6 +174,7 @@ export class PosMomoService {
     const order = await this.db.order.create({
       data: {
         storeId,
+        clientRequestKey,
         orderNumber,
         status: 'DRAFT',
         customerName: input.customerName || 'Khách lẻ',
@@ -179,6 +191,7 @@ export class PosMomoService {
         payments: {
           create: {
             storeId,
+            clientRequestKey,
             provider: PaymentProvider.PAYOS, // Tận dụng enum DB sẵn có
             method: PaymentMethod.PAYOS,
             amount: totalAmount,
@@ -265,7 +278,7 @@ export class PosMomoService {
     const qrCodeUrl = momoGatewayQrUrl || qrImageUrl || vietQrUrl;
     const payUrl = momoGatewayPayUrl || `momo://?action=payWithApp&partnerCode=${partnerCode}&orderId=${momoOrderId}&amount=${totalNumber}`;
 
-    return {
+    const response = {
       orderId: order.id,
       orderNumber: order.orderNumber,
       momoOrderId,
@@ -283,6 +296,11 @@ export class PosMomoService {
       businessName,
       status: 'PENDING',
     };
+    await this.db.payment.updateMany({
+      where: { orderId: order.id, providerReference: momoOrderId },
+      data: { metadataJson: { wallet: 'MOMO', momoOrderId, source: 'POS_MOMO', warehouseId: warehouse.id, paymentResponse: response } },
+    });
+    return response;
   }
 
   /**
