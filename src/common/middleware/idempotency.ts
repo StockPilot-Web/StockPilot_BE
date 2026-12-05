@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
 import { prisma as defaultPrisma } from '../../config/db';
-import { ConflictError, ValidationError } from '../errors/app-error';
+import { ConflictError, UnauthenticatedError, ValidationError } from '../errors/app-error';
 
 export interface IdempotencyOptions {
   operation: string;
@@ -30,18 +30,19 @@ export function idempotency(options: IdempotencyOptions) {
   return async (req: Request, res: Response, next: NextFunction) => {
     const key = req.headers['idempotency-key'] as string | undefined;
 
-    if (!key) {
-      return next();
+    if (!key || !key.trim()) {
+      return next(new ValidationError('Idempotency-Key là bắt buộc cho thao tác ghi dữ liệu'));
     }
 
     if (key.length < 1 || key.length > 128) {
       return next(new ValidationError('Idempotency-Key must be between 1 and 128 characters'));
     }
 
-    const storeId = req.user?.storeId;
-    if (!storeId) {
-      return next();
+    const rawStoreId = req.user?.storeId;
+    if (typeof rawStoreId !== 'number' || !Number.isInteger(rawStoreId) || rawStoreId <= 0) {
+      return next(new UnauthenticatedError('Phiên đăng nhập không có phạm vi cửa hàng hợp lệ'));
     }
+    const storeId = rawStoreId;
 
     const operation = options.operation;
     const ttlSeconds = options.ttlSeconds || 86400;

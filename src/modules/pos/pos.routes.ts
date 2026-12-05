@@ -36,6 +36,7 @@ posRouter.post(
   '/payos/create-link',
   requireRole('SHOP_OWNER', 'WAREHOUSE_STAFF'),
   validate({ body: createPayosLinkSchema }),
+  idempotency({ operation: 'POS_PAYOS_CREATE' }),
   (req, res, next) => controller.createPayosLink(req, res, next)
 );
 
@@ -49,6 +50,7 @@ posRouter.post(
   '/momo/create-payment',
   requireRole('SHOP_OWNER', 'WAREHOUSE_STAFF'),
   validate({ body: createMomoPaymentSchema }),
+  idempotency({ operation: 'POS_MOMO_CREATE' }),
   (req, res, next) => controller.createMomoPayment(req, res, next)
 );
 

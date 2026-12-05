@@ -7,6 +7,7 @@ import {
   canonicalDateToBusinessDateKey,
   toBusinessDateKey,
 } from '../../common/utils/business-date';
+import { ConflictError } from '../../common/errors/app-error';
 
 export interface DailySalesSummaryAggregateRow {
   summaryDate: string; // YYYY-MM-DD
@@ -313,7 +314,7 @@ export class DailySalesSummaryService {
         throw error;
       }
     }
-    throw new Error('rebuildDailySalesSummary failed after retries');
+    throw new ConflictError('Không thể hoàn tất đồng bộ tổng hợp doanh số do xung đột đồng thời');
   }
 
   /**

@@ -4,7 +4,7 @@ import { authMiddleware } from '../../common/middleware/auth';
 import { requireRole, requireStoreScope } from '../../common/middleware/rbac';
 import { validate } from '../../common/middleware/validate';
 import { NotificationController } from './notification.controller';
-import { notificationIdParamSchema, notificationListQuerySchema } from './notification.schema';
+import { notificationIdParamSchema, notificationListQuerySchema, notificationSettingsSchema } from './notification.schema';
 
 export const notificationRouter = Router();
 const controller = new NotificationController();
@@ -15,7 +15,7 @@ notificationRouter.use(requireStoreScope);
 notificationRouter.use(requireRole(...storeOperatorRoles));
 
 notificationRouter.post('/push-token', (req, res, next) => controller.registerPushToken(req, res, next));
-notificationRouter.post('/test-push', (req, res, next) => controller.testPush(req, res, next));
+notificationRouter.post('/test-push', requireRole(Role.SHOP_OWNER), (req, res, next) => controller.testPush(req, res, next));
 notificationRouter.get('/restock-proposals', requireRole(Role.SHOP_OWNER), (req, res, next) =>
   controller.listRestockProposals(req, res, next)
 );
@@ -25,8 +25,8 @@ notificationRouter.post('/restock-proposals/:id/approve', requireRole(Role.SHOP_
 notificationRouter.post('/restock-proposals/:id/reject', requireRole(Role.SHOP_OWNER), (req, res, next) =>
   controller.rejectRestockProposal(req, res, next)
 );
-notificationRouter.get('/settings', (req, res, next) => controller.getSettings(req, res, next));
-notificationRouter.put('/settings', (req, res, next) => controller.updateSettings(req, res, next));
+notificationRouter.get('/settings', requireRole(Role.SHOP_OWNER), (req, res, next) => controller.getSettings(req, res, next));
+notificationRouter.put('/settings', requireRole(Role.SHOP_OWNER), validate({ body: notificationSettingsSchema }), (req, res, next) => controller.updateSettings(req, res, next));
 notificationRouter.get('/', validate({ query: notificationListQuerySchema }), (req, res, next) =>
   controller.list(req, res, next)
 );

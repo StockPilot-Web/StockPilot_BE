@@ -4,16 +4,28 @@ import { prisma } from '../../config/db';
 import { canViewFinancials } from '../../common/utils/role-access';
 import { PushNotificationService } from '../../common/services/push-notification.service';
 import { AutonomousRestockService, RestockProposalStatus } from '../assistant/autonomous-restock.service';
+import { UnauthenticatedError } from '../../common/errors/app-error';
 
 const notificationService = new NotificationService();
+
+function getStoreScopedUser(req: Request): { storeId: number; userId: number } {
+  const storeId = req.user?.storeId;
+  const userId = req.user?.userId;
+
+  if (typeof storeId !== 'number' || !Number.isInteger(storeId) || storeId <= 0 || typeof userId !== 'number' || !Number.isInteger(userId) || userId <= 0) {
+    throw new UnauthenticatedError('Phiên đăng nhập không có phạm vi cửa hàng hợp lệ');
+  }
+
+  return { storeId, userId };
+}
 
 export class NotificationController {
   async list(req: Request, res: Response, next: NextFunction) {
     try {
-      const storeId = req.user?.storeId || 1;
+      const { storeId, userId } = getStoreScopedUser(req);
       const result = await notificationService.list(
         storeId,
-        req.user!.userId,
+        userId,
         (req as any).validatedQuery || req.query,
         { includePricing: canViewFinancials(req.user!.role) }
       );
@@ -29,8 +41,8 @@ export class NotificationController {
 
   async markRead(req: Request, res: Response, next: NextFunction) {
     try {
-      const storeId = req.user?.storeId || 1;
-      const result = await notificationService.markRead(storeId, req.user!.userId, Number(req.params.id));
+      const { storeId, userId } = getStoreScopedUser(req);
+      const result = await notificationService.markRead(storeId, userId, Number(req.params.id));
       return res.status(200).json({ success: true, data: result });
     } catch (error) {
       next(error);
@@ -39,8 +51,8 @@ export class NotificationController {
 
   async markAllRead(req: Request, res: Response, next: NextFunction) {
     try {
-      const storeId = req.user?.storeId || 1;
-      const result = await notificationService.markAllRead(storeId, req.user!.userId);
+      const { storeId, userId } = getStoreScopedUser(req);
+      const result = await notificationService.markAllRead(storeId, userId);
       return res.status(200).json({ success: true, data: result });
     } catch (error) {
       next(error);
@@ -49,7 +61,7 @@ export class NotificationController {
 
   async getSettings(req: Request, res: Response, next: NextFunction) {
     try {
-      const storeId = req.user!.storeId!;
+      const { storeId } = getStoreScopedUser(req);
       const key = `notifications_store_${storeId}`;
       const record = await prisma.systemSetting.findUnique({ where: { key } });
       const defaultSettings = {
@@ -68,8 +80,7 @@ export class NotificationController {
 
   async updateSettings(req: Request, res: Response, next: NextFunction) {
     try {
-      const storeId = req.user!.storeId!;
-      const userId = req.user!.userId;
+      const { storeId, userId } = getStoreScopedUser(req);
       const key = `notifications_store_${storeId}`;
       const saved = await prisma.systemSetting.upsert({
         where: { key },
@@ -96,8 +107,7 @@ export class NotificationController {
 
   async registerPushToken(req: Request, res: Response, next: NextFunction) {
     try {
-      const storeId = req.user?.storeId || 1;
-      const userId = req.user?.userId || 1;
+      const { storeId, userId } = getStoreScopedUser(req);
       const { token, platform, deviceName } = req.body;
 
       if (!token) {
@@ -122,7 +132,7 @@ export class NotificationController {
 
   async testPush(req: Request, res: Response, next: NextFunction) {
     try {
-      const storeId = req.user?.storeId || 1;
+      const { storeId } = getStoreScopedUser(req);
       const pushService = PushNotificationService.getInstance(prisma);
 
       const result = await pushService.sendToStore(storeId, {
@@ -144,7 +154,7 @@ export class NotificationController {
 
   async listRestockProposals(req: Request, res: Response, next: NextFunction) {
     try {
-      const storeId = req.user!.storeId!;
+      const { storeId } = getStoreScopedUser(req);
       const status = typeof req.query.status === 'string' ? (req.query.status as RestockProposalStatus) : undefined;
       const proposals = await AutonomousRestockService.getInstance(prisma).listProposals(storeId, status);
       return res.status(200).json({
@@ -158,8 +168,7 @@ export class NotificationController {
 
   async approveRestockProposal(req: Request, res: Response, next: NextFunction) {
     try {
-      const storeId = req.user!.storeId!;
-      const userId = req.user!.userId;
+      const { storeId, userId } = getStoreScopedUser(req);
       const proposalId = String(req.params.id);
       const quantity = req.body?.quantity !== undefined ? Number(req.body.quantity) : undefined;
       const note = typeof req.body?.note === 'string' ? req.body.note : undefined;
@@ -183,8 +192,7 @@ export class NotificationController {
 
   async rejectRestockProposal(req: Request, res: Response, next: NextFunction) {
     try {
-      const storeId = req.user!.storeId!;
-      const userId = req.user!.userId;
+      const { storeId, userId } = getStoreScopedUser(req);
       const proposalId = String(req.params.id);
       const result = await AutonomousRestockService.getInstance(prisma).rejectProposal(storeId, userId, proposalId);
       return res.status(200).json({

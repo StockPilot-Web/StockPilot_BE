@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { prisma } from '../../config/db';
 import { toNumber } from '../../common/utils/decimal';
 import { toBusinessDateKey } from '../../common/utils/business-date';
@@ -99,6 +100,142 @@ export class AnalyticsService {
     return totals;
   }
 
+  /**
+   * POS sales of a period aggregated in MySQL (per stock item, per category, per chart bucket) plus the
+   * previous period's totals. Loading every order with its lines, products and categories through Prisma
+   * took ~1.6 s for a year of 10,000 orders; these grouped queries return a few hundred rows. Each line uses
+   * the same formulas as before: line net = max(0, refundable - refunded), net qty = max(0, qty - returned),
+   * line cost = cost snapshot x net qty, line profit = max(0, net - cost).
+   */
+  private async loadPosAggregates(
+    storeId: number,
+    startDate: Date,
+    endDate: Date,
+    prevStartDate: Date,
+    prevEndDate: Date,
+    bucket: 'hour2' | 'day' | 'month',
+    otherCategory: string,
+  ) {
+    const empty = {
+      items: [] as Array<{ stockItemId: number; name: string; sku: string; categoryName: string | null; soldQty: number; returnedQty: number; revenue: number; cost: number; profit: number }>,
+      categories: [] as Array<{ name: string; revenue: number; cost: number; profit: number; orderCount: number }>,
+      buckets: new Map<string, { revenue: number; cost: number; orderCount: number }>(),
+      gross: 0,
+      orderCount: 0,
+      prevGross: 0,
+      prevOrderCount: 0,
+      prevCogs: 0,
+    };
+    if (!prisma.$queryRaw) return empty;
+
+    const inPeriod = Prisma.sql`o.storeId = ${storeId} AND o.status = 'FULFILLED' AND o.fulfilledAt >= ${startDate} AND o.fulfilledAt <= ${endDate}`;
+    const inPrev = Prisma.sql`o.storeId = ${storeId} AND o.status = 'FULFILLED' AND o.fulfilledAt >= ${prevStartDate} AND o.fulfilledAt <= ${prevEndDate}`;
+    const netQty = Prisma.sql`GREATEST(0, oi.quantity - oi.returnedQuantity)`;
+    const lineNet = Prisma.sql`GREATEST(0, oi.refundableAmount - oi.refundedAmount)`;
+    const lineCost = Prisma.sql`(oi.costPriceSnapshot * ${netQty})`;
+    const lineProfit = Prisma.sql`GREATEST(0, ${lineNet} - ${lineCost})`;
+    const catName = Prisma.sql`COALESCE(NULLIF(c.name, ''), ${otherCategory})`;
+    const vnTime = Prisma.sql`DATE_ADD(o.fulfilledAt, INTERVAL 7 HOUR)`;
+    const bucketKey =
+      bucket === 'hour2'
+        ? Prisma.sql`CAST(FLOOR(HOUR(${vnTime}) / 2) * 2 AS CHAR)`
+        : bucket === 'day'
+          ? Prisma.sql`DATE_FORMAT(${vnTime}, '%Y-%m-%d')`
+          : Prisma.sql`DATE_FORMAT(${vnTime}, '%Y-%m')`;
+
+    const [itemRows, categoryRows, bucketRows, prevRows] = await Promise.all([
+      // Ordered by first sale line, so ties in the top-seller ranking keep the order sales happened in.
+      prisma.$queryRaw<any[]>`
+        SELECT g.*, f.nameSnapshot AS name, f.skuSnapshot AS sku
+        FROM (
+          SELECT STRAIGHT_JOIN oi.stockItemId, MIN(oi.id) AS firstLineId, MAX(c.name) AS categoryName,
+                 SUM(${netQty}) AS soldQty, SUM(oi.returnedQuantity) AS returnedQty,
+                 SUM(${lineNet}) AS revenue, SUM(${lineCost}) AS cost, SUM(${lineProfit}) AS profit
+          FROM orders o
+          JOIN order_items oi ON oi.orderId = o.id
+          LEFT JOIN stock_items si ON si.id = oi.stockItemId
+          LEFT JOIN products p ON p.id = si.productId
+          LEFT JOIN categories c ON c.id = p.categoryId
+          WHERE ${inPeriod}
+          GROUP BY oi.stockItemId
+        ) g
+        JOIN order_items f ON f.id = g.firstLineId
+        ORDER BY g.firstLineId`,
+      // BINARY grouping keeps names that differ only by case/accent apart, like the Map it replaces.
+      // STRAIGHT_JOIN (also above): filter the period's orders first, then reach their lines by orderId;
+      // left to itself MySQL scanned every order line of the store and joined orders last.
+      prisma.$queryRaw<any[]>`
+        SELECT STRAIGHT_JOIN MAX(${catName}) AS name, MIN(oi.id) AS firstLineId,
+               SUM(${lineNet}) AS revenue, SUM(${lineCost}) AS cost, SUM(${lineProfit}) AS profit,
+               COUNT(DISTINCT o.id) AS orderCount
+        FROM orders o
+        JOIN order_items oi ON oi.orderId = o.id
+        LEFT JOIN stock_items si ON si.id = oi.stockItemId
+        LEFT JOIN products p ON p.id = si.productId
+        LEFT JOIN categories c ON c.id = p.categoryId
+        WHERE ${inPeriod}
+        GROUP BY CAST(${catName} AS BINARY)
+        ORDER BY firstLineId`,
+      // Chart revenue per order = its line net total, or the order total when the lines carry none.
+      // Every order of the period lands in one bucket, so the buckets also give the period totals.
+      prisma.$queryRaw<any[]>`
+        SELECT x.bucket, SUM(CASE WHEN x.net > 0 THEN x.net ELSE x.totalAmount END) AS revenue,
+               SUM(x.cost) AS cost, COUNT(*) AS orderCount, SUM(x.totalAmount) AS gross
+        FROM (
+          SELECT o.id, ${bucketKey} AS bucket, o.totalAmount,
+                 COALESCE(SUM(${lineNet}), 0) AS net, COALESCE(SUM(${lineCost}), 0) AS cost
+          FROM orders o
+          LEFT JOIN order_items oi ON oi.orderId = o.id
+          WHERE ${inPeriod}
+          GROUP BY o.id
+        ) x
+        GROUP BY x.bucket`,
+      // Previous period: order count, gross and COGS in one pass.
+      prisma.$queryRaw<any[]>`
+        SELECT COUNT(*) AS prevOrderCount, SUM(x.totalAmount) AS prevGross, SUM(x.cost) AS prevCogs
+        FROM (
+          SELECT o.id, o.totalAmount, SUM(${lineCost}) AS cost
+          FROM orders o
+          LEFT JOIN order_items oi ON oi.orderId = o.id
+          WHERE ${inPrev}
+          GROUP BY o.id
+        ) x`,
+    ]);
+
+    const prev = prevRows?.[0] ?? {};
+    return {
+      items: (itemRows ?? []).map((r) => ({
+        stockItemId: Number(r.stockItemId),
+        name: r.name,
+        sku: r.sku,
+        categoryName: r.categoryName ?? null,
+        soldQty: Number(r.soldQty ?? 0),
+        returnedQty: Number(r.returnedQty ?? 0),
+        revenue: toNumber(r.revenue),
+        cost: toNumber(r.cost),
+        profit: toNumber(r.profit),
+      })),
+      categories: (categoryRows ?? []).map((r) => ({
+        name: r.name,
+        revenue: toNumber(r.revenue),
+        cost: toNumber(r.cost),
+        profit: toNumber(r.profit),
+        orderCount: Number(r.orderCount ?? 0),
+      })),
+      buckets: new Map(
+        (bucketRows ?? []).map((r) => [
+          String(r.bucket),
+          { revenue: toNumber(r.revenue), cost: toNumber(r.cost), orderCount: Number(r.orderCount ?? 0) },
+        ]),
+      ),
+      gross: (bucketRows ?? []).reduce((sum, r) => sum + toNumber(r.gross), 0),
+      orderCount: (bucketRows ?? []).reduce((sum, r) => sum + Number(r.orderCount ?? 0), 0),
+      prevGross: toNumber(prev.prevGross),
+      prevOrderCount: Number(prev.prevOrderCount ?? 0),
+      prevCogs: toNumber(prev.prevCogs),
+    };
+  }
+
   private parseDateRange(query: AnalyticsQueryOptions = {}) {
     const now = new Date();
     const vnNow = new Date(now.getTime() + 7 * 3600000);
@@ -172,44 +309,16 @@ export class AnalyticsService {
 
   async getDashboardMetrics(storeId: number, options: AnalyticsQueryOptions = {}) {
     const { startDate, endDate, prevStartDate, prevEndDate, range } = this.parseDateRange(options);
+    const DAY_SPAN_MS = 24 * 60 * 60 * 1000;
+    const chartMode: 'hour2' | 'day' | 'month' =
+      range === 'today' ? 'hour2' : Math.round((endDate.getTime() + 1 - startDate.getTime()) / DAY_SPAN_MS) <= 62 ? 'day' : 'month';
+    const OTHER_CATEGORY = 'Tiêu dùng khác';
 
-    // 1-3. Current/previous period sales and refunds: independent reads, run together.
-    const [posOrders, currentHistory, prevPosOrders, prevHistory, currentReturns, prevReturns] = await Promise.all([
-      // Current period orders — filter by fulfilledAt (actual sale date)
-      prisma.order.findMany({
-        where: {
-          storeId,
-          status: 'FULFILLED',
-          fulfilledAt: { gte: startDate, lte: endDate },
-        },
-        include: {
-          items: {
-            include: {
-              stockItem: {
-                include: {
-                  product: {
-                    include: {
-                      category: true,
-                    },
-                  },
-                },
-              },
-            },
-          },
-        },
-      }),
+    // 1-3. Current/previous period sales and refunds: independent reads, run together. POS orders are
+    // aggregated in MySQL; imported history keeps its per-invoice shape (it has no order rows).
+    const [pos, currentHistory, prevHistory, currentReturns, prevReturns] = await Promise.all([
+      this.loadPosAggregates(storeId, startDate, endDate, prevStartDate, prevEndDate, chartMode, OTHER_CATEGORY),
       this.loadHistoricalOrders(storeId, startDate, endDate),
-      // Previous period orders (for growth comparison)
-      prisma.order.findMany({
-        where: {
-          storeId,
-          status: 'FULFILLED',
-          fulfilledAt: { gte: prevStartDate, lte: prevEndDate },
-        },
-        include: {
-          items: true,
-        },
-      }),
       this.loadHistoricalOrders(storeId, prevStartDate, prevEndDate, 'cost'),
       prisma.returnOrder.aggregate({
         where: {
@@ -230,15 +339,15 @@ export class AnalyticsService {
       }),
     ]);
 
-    const currentOrders = [...(posOrders ?? []), ...currentHistory] as typeof posOrders;
-    const prevOrders = [...(prevPosOrders ?? []), ...prevHistory] as typeof prevPosOrders;
+    // Only imported history is still walked order by order below; POS sales arrive pre-aggregated.
+    const currentOrders = currentHistory;
+    const prevOrders = prevHistory;
 
     // Compute financial aggregates for current period
-    const safeOrders = Array.isArray(currentOrders) ? currentOrders : [];
-    const grossRevenue = safeOrders.reduce((sum, o) => sum + toNumber(o.totalAmount), 0);
+    const grossRevenue = pos.gross + currentOrders.reduce((sum, o) => sum + toNumber(o.totalAmount), 0);
     const refundedAmount = toNumber(currentReturns?._sum?.totalRefundAmount || 0);
     const netRevenue = Math.max(0, grossRevenue - refundedAmount);
-    const orderCount = safeOrders.length;
+    const orderCount = pos.orderCount + currentOrders.length;
     const avgOrderValue = orderCount > 0 ? Math.round(netRevenue / orderCount) : 0;
 
     let totalCogs = 0;
@@ -261,8 +370,38 @@ export class AnalyticsService {
       revenue: number;
       cost: number;
       profit: number;
+      // POS orders arrive counted; imported-history orders (negative ids) are counted here.
+      posOrderCount: number;
       orderCount: Set<number>;
     }>();
+
+    // POS lines, already summed per stock item and per category (first sale first).
+    for (const it of pos.items) {
+      totalCogs += it.cost;
+      totalUnitsSold += it.soldQty;
+      totalUnitsReturned += it.returnedQty;
+      productSalesMap.set(it.stockItemId, {
+        id: it.stockItemId,
+        name: it.name,
+        sku: it.sku,
+        category: it.categoryName || 'Khác',
+        soldQty: it.soldQty,
+        returnedQty: it.returnedQty,
+        revenue: it.revenue,
+        cost: it.cost,
+        profit: it.profit,
+      });
+    }
+    for (const cat of pos.categories) {
+      categoryMap.set(cat.name, {
+        name: cat.name,
+        revenue: cat.revenue,
+        cost: cat.cost,
+        profit: cat.profit,
+        posOrderCount: cat.orderCount,
+        orderCount: new Set<number>(),
+      });
+    }
 
     for (const order of currentOrders) {
       for (const item of order.items) {
@@ -301,12 +440,13 @@ export class AnalyticsService {
         }
 
         // Group by category
-        const catName = item.stockItem?.product?.category?.name || 'Tiêu dùng khác';
+        const catName = item.stockItem?.product?.category?.name || OTHER_CATEGORY;
         const catData = categoryMap.get(catName) || {
           name: catName,
           revenue: 0,
           cost: 0,
           profit: 0,
+          posOrderCount: 0,
           orderCount: new Set<number>(),
         };
         catData.revenue += itemNetRevenue;
@@ -322,11 +462,11 @@ export class AnalyticsService {
 
     // Previous period aggregates
     const safePrevOrders = Array.isArray(prevOrders) ? prevOrders : [];
-    const prevGross = safePrevOrders.reduce((sum, o) => sum + toNumber(o.totalAmount), 0);
+    const prevGross = pos.prevGross + safePrevOrders.reduce((sum, o) => sum + toNumber(o.totalAmount), 0);
     const prevRefunded = toNumber(prevReturns?._sum?.totalRefundAmount || 0);
     const prevNetRevenue = Math.max(0, prevGross - prevRefunded);
-    const prevOrderCount = safePrevOrders.length;
-    let prevCogs = 0;
+    const prevOrderCount = pos.prevOrderCount + safePrevOrders.length;
+    let prevCogs = pos.prevCogs;
     for (const o of safePrevOrders) {
       for (const i of (o.items || [])) {
         const netQty = Math.max(0, (i.quantity || 0) - ((i as any).returnedQuantity || 0));
@@ -460,7 +600,7 @@ export class AnalyticsService {
         revenue: cat.revenue,
         profit: cat.profit,
         margin: cat.revenue > 0 ? Number(((cat.profit / cat.revenue) * 100).toFixed(1)) : 0,
-        orderCount: cat.orderCount.size,
+        orderCount: cat.posOrderCount + cat.orderCount.size,
       }))
       .sort((a, b) => b.revenue - a.revenue);
 
@@ -488,12 +628,13 @@ export class AnalyticsService {
           const netQty = Math.max(0, (i.quantity || 0) - (i.returnedQuantity || 0));
           cost += toNumber(i.costPriceSnapshot) * netQty;
         }));
+        const p = pos.buckets.get(String(h));
         chartSeries.push({
           label: hLabel,
           date: hLabel,
-          revenue: rev,
-          profit: Math.max(0, rev - cost),
-          orderCount: ordersInHour.length,
+          revenue: rev + (p?.revenue ?? 0),
+          profit: Math.max(0, rev + (p?.revenue ?? 0) - cost - (p?.cost ?? 0)),
+          orderCount: ordersInHour.length + (p?.orderCount ?? 0),
         });
       }
     } else if (Math.round((endDate.getTime() + 1 - startDate.getTime()) / (24 * 60 * 60 * 1000)) <= 62) {
@@ -523,12 +664,14 @@ export class AnalyticsService {
           cost += toNumber(i.costPriceSnapshot) * netQty;
         }));
 
+        const dayKey = `${vy}-${String(vm + 1).padStart(2, '0')}-${String(vd).padStart(2, '0')}`;
+        const p = pos.buckets.get(dayKey);
         chartSeries.push({
           label: dateStr,
-          date: `${vy}-${String(vm + 1).padStart(2, '0')}-${String(vd).padStart(2, '0')}`,
-          revenue: rev,
-          profit: Math.max(0, rev - cost),
-          orderCount: ordersInDay.length,
+          date: dayKey,
+          revenue: rev + (p?.revenue ?? 0),
+          profit: Math.max(0, rev + (p?.revenue ?? 0) - cost - (p?.cost ?? 0)),
+          orderCount: ordersInDay.length + (p?.orderCount ?? 0),
         });
       }
     } else {
@@ -555,12 +698,14 @@ export class AnalyticsService {
           const netQty = Math.max(0, (i.quantity || 0) - (i.returnedQuantity || 0));
           cost += toNumber(i.costPriceSnapshot) * netQty;
         }));
+        const monthKey = `${y}-${String(m + 1).padStart(2, '0')}`;
+        const p = pos.buckets.get(monthKey);
         chartSeries.push({
           label: mLabel,
-          date: `${y}-${String(m + 1).padStart(2, '0')}`,
-          revenue: rev,
-          profit: Math.max(0, rev - cost),
-          orderCount: ordersInMonth.length,
+          date: monthKey,
+          revenue: rev + (p?.revenue ?? 0),
+          profit: Math.max(0, rev + (p?.revenue ?? 0) - cost - (p?.cost ?? 0)),
+          orderCount: ordersInMonth.length + (p?.orderCount ?? 0),
         });
       }
     }
