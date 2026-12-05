@@ -76,6 +76,12 @@ export class ConflictError extends AppError {
   }
 }
 
+export class InternalServerError extends AppError {
+  constructor(message = 'Đã xảy ra lỗi máy chủ') {
+    super(message, 500, 'INTERNAL_ERROR');
+  }
+}
+
 export class InsufficientStockError extends AppError {
   constructor(message = 'Số lượng tồn kho không đủ để thực hiện yêu cầu', details?: any) {
     super(message, 409, 'INSUFFICIENT_STOCK', details);

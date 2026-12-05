@@ -15,4 +15,12 @@ export const notificationListQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(20),
 });
 
+export const notificationSettingsSchema = z.object({
+  criticalStockout: z.boolean(),
+  aiPriceSuggestion: z.boolean(),
+  slowMoving: z.boolean(),
+  dailySalesReport: z.boolean(),
+  overstockAlert: z.boolean(),
+}).strict();
+
 export type NotificationListQuery = z.infer<typeof notificationListQuerySchema>;

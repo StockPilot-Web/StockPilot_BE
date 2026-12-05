@@ -12,6 +12,13 @@ jest.mock('../src/config/db', () => ({
   },
 }));
 
+// Raw SQL aggregates: each query gets the rows of the first route whose phrase appears in its text.
+const mockSql = (routes: Array<[string, unknown[]]>) =>
+  ((prisma as any).$queryRaw as jest.Mock).mockImplementation(async (strings: TemplateStringsArray) => {
+    const sql = strings.join('?');
+    return routes.find(([phrase]) => sql.includes(phrase))?.[1] ?? [];
+  });
+
 describe('AnalyticsService - Dashboard Metrics Calculation', () => {
   let analyticsService: AnalyticsService;
 
@@ -28,10 +35,8 @@ describe('AnalyticsService - Dashboard Metrics Calculation', () => {
       _count: { id: 2 },
       _sum: { totalAmount: 800000 },
     });
-    (prisma.order.findMany as jest.Mock).mockResolvedValue([
-      { id: 1, totalAmount: 500000, items: [] },
-      { id: 2, totalAmount: 300000, items: [] },
-    ]);
+    // POS period totals (aggregated in SQL): 2 orders, 500,000 + 300,000
+    mockSql([['x.bucket', [{ bucket: '2026-01', revenue: '800000', cost: '0', orderCount: 2n, gross: '800000' }]]]);
 
     // 1 return aggregate: 100,000
     (prisma.returnOrder.aggregate as jest.Mock).mockResolvedValue({
@@ -56,13 +61,16 @@ describe('AnalyticsService - Dashboard Metrics Calculation', () => {
 
   it('trả về nhóm hàng thật của cửa hàng (doanh thu cao trước) và tính "ngày không bán" từ lần bán cuối', async () => {
     const DAY = 24 * 60 * 60 * 1000;
-    const item = (stockItemId: number, category: string, subtotal: number) => ({
-      stockItemId, quantity: 1, subtotal, costPriceSnapshot: subtotal / 2, nameSnapshot: `SP${stockItemId}`, skuSnapshot: `SP${stockItemId}`,
-      stockItem: { product: { category: { name: category } } },
+    // One POS order with two lines (SKU 1 'Bánh lạnh' 100,000 and SKU 2 'Nguyên liệu' 200,000), as SQL aggregates.
+    const item = (stockItemId: number, category: string, revenue: number) => ({
+      stockItemId, firstLineId: stockItemId, name: `SP${stockItemId}`, sku: `SP${stockItemId}`, categoryName: category,
+      soldQty: 1n, returnedQty: 0n, revenue: String(revenue), cost: String(revenue / 2), profit: String(revenue / 2),
     });
-    (prisma.order.aggregate as jest.Mock).mockResolvedValue({ _count: { id: 1 }, _sum: { totalAmount: 300000 } });
-    (prisma.order.findMany as jest.Mock).mockResolvedValue([
-      { id: 1, totalAmount: 300000, items: [item(1, 'Bánh lạnh', 100000), item(2, 'Nguyên liệu', 200000)] },
+    const category = (name: string, revenue: number) => ({ name, revenue: String(revenue), cost: String(revenue / 2), profit: String(revenue / 2), orderCount: 1n });
+    mockSql([
+      ['f.nameSnapshot', [item(1, 'Bánh lạnh', 100000), item(2, 'Nguyên liệu', 200000)]],
+      ['COUNT(DISTINCT o.id)', [category('Bánh lạnh', 100000), category('Nguyên liệu', 200000)]],
+      ['x.bucket', [{ bucket: '2026-01', revenue: '300000', cost: '150000', orderCount: 1n, gross: '300000' }]],
     ]);
     (prisma.returnOrder.aggregate as jest.Mock).mockResolvedValue({ _count: { id: 0 }, _sum: { totalRefundAmount: 0 } });
     (prisma.inventoryBalance.findMany as jest.Mock).mockResolvedValue([
@@ -99,16 +107,12 @@ describe('AnalyticsService - Dashboard Metrics Calculation', () => {
     (prisma.historicalSale.findMany as jest.Mock).mockImplementation(async (args: any) =>
       history.filter((row) => row.soldAt >= args.where.soldAt.gte && row.soldAt <= args.where.soldAt.lte)
     );
-    (prisma.order.findMany as jest.Mock).mockResolvedValue([]);
     (prisma.returnOrder.aggregate as jest.Mock).mockResolvedValue({ _count: { id: 0 }, _sum: { totalRefundAmount: 0 } });
     (prisma.inventoryBalance.findMany as jest.Mock).mockResolvedValue([]);
 
     const lastYm = new Date(Date.UTC(vnNow.getUTCFullYear(), vnNow.getUTCMonth() - 1, 1)).toISOString().slice(0, 7);
-    // Monthly SQL aggregates, in query order: POS orders, imported history, refunds.
-    ((prisma as any).$queryRaw as jest.Mock)
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([{ ym: lastYm, amount: '50000', cnt: 2n }])
-      .mockResolvedValueOnce([]);
+    // No POS orders; the monthly SQL aggregate of imported history has last month's 2 invoices.
+    mockSql([['FROM historical_sales', [{ ym: lastYm, amount: '50000', cnt: 2n }]]]);
     const result: any = await analyticsService.getDashboardMetrics(1, { timeRange: 'last_month' });
 
     expect(result.grossRevenue).toBe(50000);

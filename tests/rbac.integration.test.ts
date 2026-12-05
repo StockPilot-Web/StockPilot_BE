@@ -45,6 +45,13 @@ jest.mock('../src/config/db', () => ({
     alert: { findMany: jest.fn() },
     pricingRecommendation: { findMany: jest.fn() },
     payment: { updateMany: jest.fn(), findMany: jest.fn(), findFirst: jest.fn() },
+    idempotencyRequest: {
+      findUnique: jest.fn().mockResolvedValue(null),
+      create: jest.fn().mockResolvedValue({ id: 'rbac-idempotency' }),
+      update: jest.fn().mockResolvedValue({ id: 'rbac-idempotency' }),
+      delete: jest.fn().mockResolvedValue({ id: 'rbac-idempotency' }),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
     auditLog: { create: jest.fn() },
     $queryRaw: jest.fn(),
     $transaction: jest.fn((callback) => callback(prisma)),
@@ -219,7 +226,7 @@ describe('RBAC integration - store APIs', () => {
   it('enforces order roles for create, confirm, fulfill, cancel, admin, and cross-store detail', async () => {
     mockOrderCreate();
     await expect(
-      request(app).post('/api/v1/orders').set(auth(ownerToken)).send({ items: [{ stockItemId: 10, quantity: 1 }] })
+      request(app).post('/api/v1/orders').set(auth(ownerToken)).set('Idempotency-Key', 'rbac-order-create-owner').send({ items: [{ stockItemId: 10, quantity: 1 }] })
     ).resolves.toMatchObject({ status: 201 });
 
     await expect(
@@ -227,7 +234,7 @@ describe('RBAC integration - store APIs', () => {
     ).resolves.toMatchObject({ status: 403 });
 
     mockOrderConfirm();
-    await expect(request(app).post('/api/v1/orders/100/confirm').set(auth(ownerToken))).resolves.toMatchObject({ status: 200 });
+    await expect(request(app).post('/api/v1/orders/100/confirm').set(auth(ownerToken)).set('Idempotency-Key', 'rbac-order-confirm-owner')).resolves.toMatchObject({ status: 200 });
     await expect(request(app).post('/api/v1/orders/100/confirm').set(auth(staffToken))).resolves.toMatchObject({ status: 403 });
 
     mockOrderFulfill();
@@ -237,10 +244,10 @@ describe('RBAC integration - store APIs', () => {
 
     mockOrderCancel();
     await expect(
-      request(app).post('/api/v1/orders/100/cancel').set(auth(ownerToken)).send({ cancelReason: 'customer request' })
+      request(app).post('/api/v1/orders/100/cancel').set(auth(ownerToken)).set('Idempotency-Key', 'rbac-order-cancel-owner').send({ cancelReason: 'customer request' })
     ).resolves.toMatchObject({ status: 200 });
     await expect(
-      request(app).post('/api/v1/orders/100/cancel').set(auth(staffToken)).send({ cancelReason: 'customer request' })
+      request(app).post('/api/v1/orders/100/cancel').set(auth(staffToken)).set('Idempotency-Key', 'rbac-order-cancel-staff-existing').send({ cancelReason: 'customer request' })
     ).resolves.toMatchObject({ status: 403 });
 
     // Staff can cancel order created today by themselves
@@ -261,7 +268,7 @@ describe('RBAC integration - store APIs', () => {
       items: [],
     });
     await expect(
-      request(app).post('/api/v1/orders/101/cancel').set(auth(staffToken)).send({ cancelReason: 'hủy đơn trong ca' })
+      request(app).post('/api/v1/orders/101/cancel').set(auth(staffToken)).set('Idempotency-Key', 'rbac-order-cancel-staff').send({ cancelReason: 'hủy đơn trong ca' })
     ).resolves.toMatchObject({ status: 200 });
 
     // Staff CANNOT cancel order created yesterday even if by themselves
@@ -275,7 +282,7 @@ describe('RBAC integration - store APIs', () => {
       items: [],
     });
     await expect(
-      request(app).post('/api/v1/orders/102/cancel').set(auth(staffToken)).send({ cancelReason: 'hủy đơn hôm qua' })
+      request(app).post('/api/v1/orders/102/cancel').set(auth(staffToken)).set('Idempotency-Key', 'rbac-order-cancel-staff-yesterday').send({ cancelReason: 'hủy đơn hôm qua' })
     ).resolves.toMatchObject({ status: 403 });
 
     // Staff CANNOT cancel order created today by someone else (e.g. userId: 1)
@@ -288,7 +295,7 @@ describe('RBAC integration - store APIs', () => {
       items: [],
     });
     await expect(
-      request(app).post('/api/v1/orders/103/cancel').set(auth(staffToken)).send({ cancelReason: 'hủy đơn người khác' })
+      request(app).post('/api/v1/orders/103/cancel').set(auth(staffToken)).set('Idempotency-Key', 'rbac-order-cancel-staff-other').send({ cancelReason: 'hủy đơn người khác' })
     ).resolves.toMatchObject({ status: 403 });
 
     await expect(request(app).get('/api/v1/orders').set(auth(adminToken))).resolves.toMatchObject({ status: 403 });
@@ -309,15 +316,15 @@ describe('RBAC integration - store APIs', () => {
 
     mockInventoryMutation();
     await expect(
-      request(app).post('/api/v1/inventory/inflow').set(auth(ownerToken)).send({ items: [{ stockItemId: 10, quantity: 1 }] })
+      request(app).post('/api/v1/inventory/inflow').set(auth(ownerToken)).set('Idempotency-Key', 'rbac-inventory-inflow-owner').send({ items: [{ stockItemId: 10, quantity: 1 }] })
     ).resolves.toMatchObject({ status: 200 });
     mockInventoryMutation();
     await expect(
-      request(app).post('/api/v1/inventory/outflow').set(auth(staffToken)).send({ items: [{ stockItemId: 10, quantity: 1 }] })
+      request(app).post('/api/v1/inventory/outflow').set(auth(staffToken)).set('Idempotency-Key', 'rbac-inventory-outflow-staff').send({ items: [{ stockItemId: 10, quantity: 1 }] })
     ).resolves.toMatchObject({ status: 200 });
     mockInventoryMutation();
     await expect(
-      request(app).post('/api/v1/inventory/audit').set(auth(staffToken)).send({ items: [{ stockItemId: 10, countedQuantity: 7 }], note: 'counted shelf A' })
+      request(app).post('/api/v1/inventory/audit').set(auth(staffToken)).set('Idempotency-Key', 'rbac-inventory-audit-staff').send({ items: [{ stockItemId: 10, countedQuantity: 7 }], note: 'counted shelf A' })
     ).resolves.toMatchObject({ status: 200 });
 
     await expect(request(app).get('/api/v1/inventory/movements').set(auth(adminToken))).resolves.toMatchObject({ status: 403 });
@@ -334,7 +341,7 @@ describe('RBAC integration - store APIs', () => {
 
     mockReturnCreate();
     await expect(
-      request(app).post('/api/v1/returns').set(auth(ownerToken)).send({
+      request(app).post('/api/v1/returns').set(auth(ownerToken)).set('Idempotency-Key', 'rbac-return-owner').send({
         orderId: 100,
         reason: 'customer returned item',
         items: [{ orderItemId: 200, quantity: 1, isRestockable: false }],
@@ -342,7 +349,7 @@ describe('RBAC integration - store APIs', () => {
     ).resolves.toMatchObject({ status: 201 });
 
     await expect(
-      request(app).post('/api/v1/returns').set(auth(staffToken)).send({
+      request(app).post('/api/v1/returns').set(auth(staffToken)).set('Idempotency-Key', 'rbac-return-staff').send({
         orderId: 100,
         reason: 'customer returned item',
         items: [{ orderItemId: 200, quantity: 1, isRestockable: false }],

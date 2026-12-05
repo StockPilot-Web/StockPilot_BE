@@ -32,7 +32,7 @@ export function base32Decode(input: string): Buffer {
   const bytes: number[] = [];
   for (const char of clean) {
     const index = BASE32_ALPHABET.indexOf(char);
-    if (index === -1) throw new ValidationError('INVALID_BASE32');
+    if (index === -1) throw new ValidationError('Mã bí mật TOTP không hợp lệ');
     value = (value << 5) | index;
     bits += 5;
     if (bits >= 8) {

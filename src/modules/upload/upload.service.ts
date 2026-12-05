@@ -4,6 +4,7 @@ import path from 'path';
 import crypto from 'crypto';
 import { v2 as cloudinary } from 'cloudinary';
 import { logger } from '../../common/logger';
+import { InternalServerError } from '../../common/errors/app-error';
 
 const LOCAL_UPLOAD_DIR = path.resolve(process.cwd(), 'data/uploads');
 const TMP_UPLOAD_DIR = path.join(os.tmpdir(), 'stockpilot-uploads');
@@ -57,7 +58,7 @@ async function saveLocalImage(buffer: Buffer, mimeType?: string): Promise<Upload
   }
 
   if (!saved) {
-    throw new Error('Không thể lưu ảnh vào bộ nhớ máy chủ');
+    throw new InternalServerError('Không thể lưu ảnh vào bộ nhớ máy chủ');
   }
 
   const publicUrl = `/api/v1/upload/files/${filename}`;
@@ -121,11 +122,11 @@ export async function uploadImageBuffer(
         },
         (error, result) => {
           if (error) {
-            reject(new Error(`Cloudinary upload failed: ${error.message}`));
+            reject(new InternalServerError(`Cloudinary upload failed: ${error.message}`));
             return;
           }
           if (!result) {
-            reject(new Error('Cloudinary upload returned no result'));
+            reject(new InternalServerError('Cloudinary upload returned no result'));
             return;
           }
           resolve({
