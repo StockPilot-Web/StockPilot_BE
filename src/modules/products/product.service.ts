@@ -103,6 +103,50 @@ export class ProductService {
     return product;
   }
 
+  private async resolveCategoryId(
+    storeId: number,
+    input: { categoryId?: number | null; categoryCode?: string; categoryName?: string }
+  ): Promise<number | null | undefined> {
+    if (input.categoryId !== undefined && input.categoryId !== null) {
+      const category = await prisma.category.findFirst({
+        where: { id: input.categoryId, storeId },
+      });
+      if (!category) {
+        throw new NotFoundError('Danh mục đã chọn không tồn tại');
+      }
+      return category.id;
+    }
+
+    if (input.categoryCode || input.categoryName) {
+      const codeCandidate = (input.categoryCode || input.categoryName || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '_');
+      const nameCandidate = (input.categoryName || input.categoryCode || '').trim();
+      const existingCat = await prisma.category.findFirst({
+        where: {
+          storeId,
+          OR: [
+            ...(codeCandidate ? [{ code: codeCandidate }] : []),
+            ...(nameCandidate ? [{ name: nameCandidate }] : []),
+          ],
+        },
+      });
+      if (existingCat) return existingCat.id;
+
+      if (codeCandidate && nameCandidate) {
+        try {
+          const createdCat = await prisma.category.create({
+            data: { storeId, code: codeCandidate, name: nameCandidate },
+          });
+          return createdCat.id;
+        } catch {
+          const fallbackCat = await prisma.category.findFirst({ where: { storeId, code: codeCandidate } });
+          if (fallbackCat) return fallbackCat.id;
+        }
+      }
+    }
+
+    return input.categoryId;
+  }
+
   async createProduct(storeId: number, input: z.infer<typeof createProductSchema>, userId?: number) {
     const cleanCode = input.code.toUpperCase().trim();
     if (!/^SP[0-9]+$/.test(cleanCode)) {
@@ -122,40 +166,7 @@ export class ProductService {
       throw new ConflictError('Mã sản phẩm này đã tồn tại trong cửa hàng');
     }
 
-    let resolvedCategoryId = input.categoryId;
-    if (resolvedCategoryId) {
-      const category = await prisma.category.findFirst({
-        where: { id: resolvedCategoryId, storeId },
-      });
-      if (!category) {
-        throw new NotFoundError('Danh mục đã chọn không tồn tại');
-      }
-    } else if (input.categoryCode || input.categoryName) {
-      const codeCandidate = (input.categoryCode || input.categoryName || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '_');
-      const nameCandidate = (input.categoryName || input.categoryCode || '').trim();
-      const existingCat = await prisma.category.findFirst({
-        where: {
-          storeId,
-          OR: [
-            ...(codeCandidate ? [{ code: codeCandidate }] : []),
-            ...(nameCandidate ? [{ name: nameCandidate }] : []),
-          ],
-        },
-      });
-      if (existingCat) {
-        resolvedCategoryId = existingCat.id;
-      } else if (codeCandidate && nameCandidate) {
-        try {
-          const createdCat = await prisma.category.create({
-            data: { storeId, code: codeCandidate, name: nameCandidate },
-          });
-          resolvedCategoryId = createdCat.id;
-        } catch {
-          const fallbackCat = await prisma.category.findFirst({ where: { storeId, code: codeCandidate } });
-          if (fallbackCat) resolvedCategoryId = fallbackCat.id;
-        }
-      }
-    }
+    const resolvedCategoryId = await this.resolveCategoryId(storeId, input);
 
     // Check SKU duplicates within store
     const skus = input.items.map((i) => i.sku.toUpperCase().trim());
@@ -311,9 +322,40 @@ export class ProductService {
   async updateProduct(storeId: number, id: number, input: z.infer<typeof updateProductSchema>, userId?: number) {
     const existingProduct = await this.getProductById(storeId, id);
 
-    if (input.categoryId) {
-      const cat = await prisma.category.findFirst({ where: { id: input.categoryId, storeId } });
-      if (!cat) throw new NotFoundError('Danh mục không tồn tại');
+    const resolvedCategoryId = await this.resolveCategoryId(storeId, input);
+
+    const normalizedSku = input.sku ? input.sku.trim().toUpperCase() : undefined;
+    if (normalizedSku !== undefined) {
+      if (!/^SP[0-9]+$/.test(normalizedSku)) {
+        throw new ValidationError('Mã SP chỉ được có định dạng SP kèm số (VD: SP1, SP2...)');
+      }
+      const dupProductCode = await prisma.product.findFirst({
+        where: { storeId, code: normalizedSku, id: { not: id } },
+      });
+      if (dupProductCode) {
+        throw new ConflictError(`Mã sản phẩm '${normalizedSku}' đã tồn tại trong cửa hàng`);
+      }
+      const dupSku = await prisma.stockItem.findFirst({
+        where: { storeId, sku: normalizedSku, productId: { not: id } },
+      });
+      if (dupSku) {
+        throw new ConflictError(`Mã SP '${normalizedSku}' đã tồn tại trong cửa hàng`);
+      }
+    }
+
+    const normalizedBarcode = input.barcode !== undefined
+      ? (input.barcode && input.barcode.trim() !== '' ? input.barcode.trim() : null)
+      : undefined;
+    if (normalizedBarcode) {
+      const dupBarcode = await prisma.stockItem.findFirst({
+        where: { storeId, barcode: normalizedBarcode, productId: { not: id } },
+        include: { product: { select: { name: true } } },
+      });
+      if (dupBarcode) {
+        throw new ConflictError(
+          `Mã vạch '${normalizedBarcode}' đã tồn tại trên sản phẩm '${dupBarcode.product?.name || dupBarcode.name}'`
+        );
+      }
     }
 
     let finalImageUrl = (input as any).imageUrl;
@@ -332,15 +374,36 @@ export class ProductService {
     return prisma.$transaction(async (tx) => {
       const newSellingPrice = input.sellingPrice !== undefined ? input.sellingPrice : input.salePrice;
       const newCostPrice = input.costPrice;
+      const newMinStock = input.minStockLevel !== undefined ? input.minStockLevel : input.alertThreshold;
 
-      if (newSellingPrice !== undefined || newCostPrice !== undefined) {
+      if (
+        newSellingPrice !== undefined ||
+        newCostPrice !== undefined ||
+        normalizedSku !== undefined ||
+        normalizedBarcode !== undefined ||
+        newMinStock !== undefined
+      ) {
+        const primaryItem = existingProduct.stockItems[0];
         await tx.stockItem.updateMany({
           where: { productId: id, storeId },
           data: {
             ...(newSellingPrice !== undefined ? { sellingPrice: newSellingPrice } : {}),
             ...(newCostPrice !== undefined ? { costPrice: newCostPrice } : {}),
+            ...(newMinStock !== undefined ? { minStockLevel: newMinStock } : {}),
+            ...(newMinStock !== undefined && primaryItem && newMinStock > primaryItem.maxStockLevel
+              ? { maxStockLevel: Math.max(100, newMinStock * 10) }
+              : {}),
           },
         });
+        if (primaryItem && (normalizedSku !== undefined || normalizedBarcode !== undefined)) {
+          await tx.stockItem.update({
+            where: { id: primaryItem.id },
+            data: {
+              ...(normalizedSku !== undefined ? { sku: normalizedSku } : {}),
+              ...(normalizedBarcode !== undefined ? { barcode: normalizedBarcode } : {}),
+            },
+          });
+        }
 
         // Pricing recommendations computed on the old price/cost basis must not be acceptable anymore,
         // and manual selling-price changes are recorded in PriceHistory (same transaction).
@@ -370,8 +433,9 @@ export class ProductService {
         where: { id },
         data: {
           ...(input.name ? { name: input.name.trim() } : {}),
+          ...(normalizedSku !== undefined ? { code: normalizedSku } : {}),
           ...(input.description !== undefined ? { description: input.description } : {}),
-          ...(input.categoryId !== undefined ? { categoryId: input.categoryId } : {}),
+          ...(resolvedCategoryId !== undefined ? { categoryId: resolvedCategoryId } : {}),
           ...(input.imageUrl !== undefined ? { imageUrl: finalImageUrl || null } : {}),
           ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
         },

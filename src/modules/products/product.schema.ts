@@ -59,11 +59,17 @@ export const createProductSchema = z.object({
 
 export const updateProductSchema = z.object({
   categoryId: z.number().int().nullable().optional(),
+  categoryCode: z.string().trim().min(1).optional(),
+  categoryName: z.string().trim().min(1).optional(),
   name: z.string().min(1).optional(),
-  description: z.string().optional(),
+  sku: z.string().trim().min(1).optional(),
+  barcode: z.string().trim().optional().or(z.literal('')).nullable(),
+  description: z.string().optional().nullable(),
   imageUrl: z.string().optional().or(z.literal('')).nullable(),
   isActive: z.boolean().optional(),
   salePrice: z.coerce.number().positive('Giá bán phải lớn hơn 0').optional(),
   sellingPrice: z.coerce.number().positive('Giá bán phải lớn hơn 0').optional(),
   costPrice: z.coerce.number().min(0).optional(),
+  minStockLevel: z.coerce.number().int().min(0).optional(),
+  alertThreshold: z.coerce.number().int().min(0).optional(),
 });
