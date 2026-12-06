@@ -144,17 +144,13 @@ const envSchema = z
     AI_STORAGE_ROOT: z.string().default(
       process.env.NODE_ENV === 'test'
         ? path.join(os.tmpdir(), 'stockpilot-ai-memory')
-        : process.platform === 'win32'
-        ? 'D:/AI_Memory'
-        : '/app/ai_memory'
+        : './data'
     ),
     AI_MAX_STORAGE_GB: z.coerce.number().positive().default(100),
     AI_SQLITE_DB_PATH: z.string().default(
       process.env.NODE_ENV === 'test'
         ? path.join(os.tmpdir(), 'stockpilot-ai-memory', 'db', 'ai-brain.sqlite')
-        : process.platform === 'win32'
-        ? 'D:/AI_Memory/db/ai-brain.sqlite'
-        : '/app/ai_memory/db/ai-brain.sqlite'
+        : './data/ai-brain.sqlite'
     ),
     GEMINI_EMBEDDING_MODEL: z.string().default('models/gemini-embedding-001'),
     TURNSTILE_SECRET_KEY: z.preprocess((value) => (value === '' ? undefined : value), z.string().optional()),

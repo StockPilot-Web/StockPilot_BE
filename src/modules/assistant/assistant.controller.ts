@@ -247,7 +247,13 @@ export class AssistantController {
   transcribe = async (req: Request, res: Response, next: NextFunction) => {
     try {
       if (!env.GROQ_API_KEY) {
-        return res.status(503).json({ success: false, error: { message: 'GROQ_API_KEY chưa được cấu hình.' } });
+        return res.status(503).json({
+          success: false,
+          error: {
+            code: 'VOICE_STT_UNAVAILABLE',
+            message: 'Dịch vụ nhận diện giọng nói chưa khả dụng. Vui lòng chuyển sang nhập câu hỏi bằng văn bản.',
+          },
+        });
       }
 
       let audioBuffer: Buffer | undefined;
@@ -277,20 +283,41 @@ export class AssistantController {
       formData.append('response_format', 'json');
       formData.append('prompt', 'StockPilot, Pilot AI, KiotViet, Sapo, POS, quản lý bán hàng, tồn kho, doanh thu, lợi nhuận, giá vốn, hóa đơn, khách hàng, nhà cung cấp, sản phẩm, chiết khấu.');
 
-      const response = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${env.GROQ_API_KEY}`,
-        },
-        body: formData,
-      });
+      let response: globalThis.Response;
+      try {
+        response = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${env.GROQ_API_KEY}`,
+          },
+          body: formData,
+          signal: AbortSignal.timeout(15_000),
+        });
+      } catch (fetchErr) {
+        const isTimeout = fetchErr instanceof Error && (fetchErr.name === 'TimeoutError' || fetchErr.name === 'AbortError');
+        logger.error('groq_transcribe_network_error', { isTimeout, message: fetchErr instanceof Error ? fetchErr.message : String(fetchErr) });
+        return res.status(isTimeout ? 504 : 503).json({
+          success: false,
+          error: {
+            code: isTimeout ? 'VOICE_STT_TIMEOUT' : 'VOICE_STT_UNAVAILABLE',
+            message: 'Không thể kết nối dịch vụ nhận diện giọng nói (Groq Whisper). Vui lòng chuyển sang nhập câu hỏi bằng văn bản.',
+          },
+        });
+      }
 
       if (!response.ok) {
         const errorData = await response.json().catch(() => null);
         logger.error('groq_transcribe_error', { status: response.status, errorData });
-        return res.status(response.status).json({
+        const status = response.status === 429 ? 429 : 503;
+        return res.status(status).json({
           success: false,
-          error: { message: 'Lỗi khi nhận diện giọng nói từ Groq Whisper' },
+          error: {
+            code: response.status === 429 ? 'VOICE_STT_QUOTA' : 'VOICE_STT_FAILED',
+            message:
+              response.status === 429
+                ? 'Dịch vụ nhận diện giọng nói đang quá tải hoặc hết hạn mức. Vui lòng chuyển sang nhập câu hỏi bằng văn bản.'
+                : 'Dịch vụ nhận diện giọng nói tạm thời gặp sự cố. Vui lòng chuyển sang nhập câu hỏi bằng văn bản.',
+          },
         });
       }
 

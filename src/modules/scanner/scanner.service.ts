@@ -47,7 +47,7 @@ function persistSessions() {
     }));
     fs.writeFileSync(SESSIONS_FILE, JSON.stringify(data, null, 2), 'utf-8');
   } catch (err) {
-    console.warn('[Scanner] Không thể lưu sessions:', err);
+    logger.warn('scanner_sessions_save_failed', { error: err });
   }
 }
 

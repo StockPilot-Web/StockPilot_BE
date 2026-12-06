@@ -4,6 +4,7 @@ import { ConflictError, ForbiddenError, NotFoundError } from '../../common/error
 import { z } from 'zod';
 import { createStaffSchema, updateStaffSchema } from './user.schema';
 import { AuditLogService } from '../../common/services/audit-log.service';
+import { logger } from '../../common/logger';
 
 export class UserService {
   async createStaff(storeId: number, input: z.infer<typeof createStaffSchema>, actorUserId?: number) {
@@ -109,7 +110,7 @@ export class UserService {
           }
         }
       } catch (err) {
-        console.error('Failed to aggregate user order stats:', err);
+        logger.error('aggregate_user_order_stats_failed', { storeId, error: err });
       }
     }
 

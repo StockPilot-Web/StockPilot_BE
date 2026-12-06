@@ -54,13 +54,14 @@ services:
       TENANT_ROOT_DOMAIN: ${TENANT_ROOT_DOMAIN:-taphoasandg.com}
       # Số proxy đứng trước backend: Cloudflare → Nginx máy chủ → Nginx container frontend.
       TRUST_PROXY: ${TRUST_PROXY:-3}
-      AI_STORAGE_ROOT: ${AI_STORAGE_ROOT:-/app/ai_memory}
-      AI_SQLITE_DB_PATH: ${AI_SQLITE_DB_PATH:-/app/ai_memory/db/ai-brain.sqlite}
+      # Đường dẫn lưu trữ bền vững cho SQLite AI Vault & JSON trong named volume ai_vault_data.
+      AI_STORAGE_ROOT: ${AI_STORAGE_ROOT:-/app/data}
+      AI_SQLITE_DB_PATH: ${AI_SQLITE_DB_PATH:-/app/data/ai-brain.sqlite}
     ports:
       - "127.0.0.1:5000:5000"
     volumes:
+      - ai_vault_data:/app/data
       - uploads_data:/app/data/uploads
-      - ai_memory_data:/app/ai_memory
     networks:
       - stockpilot-net
 
@@ -82,8 +83,8 @@ services:
 
 volumes:
   mysql_data:
+  ai_vault_data:
   uploads_data:
-  ai_memory_data:
 
 networks:
   stockpilot-net:

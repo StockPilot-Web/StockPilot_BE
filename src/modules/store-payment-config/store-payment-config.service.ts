@@ -5,6 +5,7 @@ import { env } from '../../config/env';
 import { AuditLogService } from '../../common/services/audit-log.service';
 import { SecretEncryptionService } from '../../common/services/secret-encryption.service';
 import { NotFoundError, ValidationError } from '../../common/errors/app-error';
+import { logger } from '../../common/logger';
 
 /** Shown when stored credentials were encrypted with a different PAYMENT_CONFIG_ENCRYPTION_KEY. */
 export const PAYOS_CONFIG_UNREADABLE_MESSAGE =
@@ -211,7 +212,7 @@ export class StorePaymentConfigService {
           await payOS.webhooks.confirm(urlInfo.webhookUrl);
         }
       } catch (confirmErr: any) {
-        console.warn('[PayOS Webhook] Không thể xác nhận webhook tự động khi lưu:', confirmErr?.message);
+        logger.warn('payos_webhook_auto_confirm_on_save_failed', { message: confirmErr?.message });
       }
     }
 
@@ -325,7 +326,7 @@ export class StorePaymentConfigService {
               }
             }
           } catch (confirmErr: any) {
-            console.warn('[PayOS Webhook] Không thể xác nhận webhook tự động:', confirmErr?.message);
+            logger.warn('payos_webhook_auto_confirm_failed', { message: confirmErr?.message });
           }
         }
 

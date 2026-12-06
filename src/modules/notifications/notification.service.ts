@@ -1,6 +1,7 @@
 import { Prisma, PrismaClient } from '@prisma/client';
 import { prisma as defaultPrisma } from '../../config/db';
 import { NotFoundError } from '../../common/errors/app-error';
+import { logger } from '../../common/logger';
 import { NotificationListQuery } from './notification.schema';
 
 export interface NotificationViewerOptions {
@@ -134,7 +135,7 @@ export class NotificationService {
         });
       }
     } catch (err) {
-      console.error('Error in syncRealNotifications:', err);
+      logger.error('sync_real_notifications_failed', { storeId, userId, error: err });
     }
   }
 
