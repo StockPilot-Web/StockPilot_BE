@@ -63,12 +63,16 @@ jobs:
 
           # Luôn chạy backend/deploy.sh mới nhất (không dùng bản deploy.sh cũ ở thư mục gốc VPS).
           Q_DIR=$(printf '%q' "$TARGET_DIR")
+          LOCK_FILE=$(printf '%q' "$TARGET_DIR/.deploy.lock")
           REMOTE_CMD="set -e
             cd $Q_DIR
             if [ ! -f backend/deploy.sh ]; then echo '❌ Không thấy backend/deploy.sh trong '$Q_DIR; exit 1; fi
+            if ! command -v flock >/dev/null 2>&1; then echo '❌ VPS thiếu lệnh flock để khóa deploy.'; exit 1; fi
+            exec 9>$LOCK_FILE
+            if ! flock -w 1200 9; then echo '❌ Đang có lượt deploy khác chạy quá 20 phút.'; exit 1; fi
             git -C backend fetch --quiet origin main
             git -C backend reset --hard --quiet origin/main
-            bash backend/deploy.sh"
+            DEPLOY_LOCK_HELD=1 bash backend/deploy.sh"
 
           if [ -n "$VPS_SSH_KEY" ]; then
             echo "🔑 Xác thực bằng SSH key."

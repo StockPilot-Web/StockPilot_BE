@@ -24,7 +24,8 @@ FRONTEND_DIR="$ROOT_DIR/frontend"
 ENV_FILE="$BACKEND_DIR/.env"
 
 # Repo BE và FE đều có thể kích hoạt deploy cùng lúc: chỉ cho một lượt chạy tại một thời điểm.
-if command -v flock >/dev/null 2>&1; then
+# Workflow lấy lock trước bước bootstrap fetch; không lock lần hai khi được gọi từ workflow.
+if [ "${DEPLOY_LOCK_HELD:-0}" != "1" ] && command -v flock >/dev/null 2>&1; then
     exec 9>"$ROOT_DIR/.deploy.lock"
     flock -w 1200 9 || { echo "❌ Đang có lượt deploy khác chạy quá 20 phút."; exit 1; }
 fi
