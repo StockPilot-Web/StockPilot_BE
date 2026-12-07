@@ -1,6 +1,6 @@
 import { Prisma, SupportTicketStatus } from '@prisma/client';
 import { prisma } from '../../config/db';
-import { NotFoundError, ValidationError } from '../../common/errors/app-error';
+import { ConflictError, NotFoundError, ValidationError } from '../../common/errors/app-error';
 import { AdminAlertService } from '../../common/services/admin-alert.service';
 import { AuditLogService } from '../../common/services/audit-log.service';
 import { buildPaginationResult } from '../../common/utils/pagination';
@@ -196,10 +196,13 @@ export class SupportService {
     if (!ticket) {
       throw new NotFoundError('Không tìm thấy yêu cầu hỗ trợ');
     }
+    if (ticket.status === 'RESOLVED') {
+      throw new ConflictError('Yêu cầu hỗ trợ này đã được giải quyết và đóng lại. Vui lòng tạo yêu cầu mới nếu bạn cần trợ giúp thêm.');
+    }
 
-    // A store reply means the ball is back with the support team; it also reopens a resolved ticket.
+    // A store reply means the ball is back with the support team.
     const nextStatus: SupportTicketStatus =
-      ticket.status === 'WAITING_STORE' || ticket.status === 'RESOLVED' ? 'OPEN' : ticket.status;
+      ticket.status === 'WAITING_STORE' ? 'OPEN' : ticket.status;
     const now = new Date();
 
     const result = await prisma.$transaction(async (tx) => {
@@ -214,7 +217,6 @@ export class SupportService {
           lastStoreMessageAt: now,
           storeReadAt: now,
           status: nextStatus,
-          ...(nextStatus !== ticket.status ? { resolvedAt: null } : {}),
         },
       });
       return { message, status: nextStatus };
@@ -222,8 +224,7 @@ export class SupportService {
 
     AdminAlertService.notify(`Cửa hàng trả lời yêu cầu #${ticketId}: ${ticket.subject}`, [
       `Cửa hàng: ${ticket.store.name}`,
-      ticket.status === 'RESOLVED' ? 'Yêu cầu đã giải quyết nay được mở lại.' : '',
-    ].filter(Boolean), `/admin/support?ticket=${ticketId}`);
+    ], `/admin/support?ticket=${ticketId}`);
 
     return result;
   }

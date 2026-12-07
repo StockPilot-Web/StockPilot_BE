@@ -115,18 +115,14 @@ describe('Support tickets', () => {
       expect(JSON.stringify(res.body)).not.toContain('Lê Quản Trị');
     });
 
-    it('reopens a resolved ticket when the store replies', async () => {
+    it('blocks store replies once a ticket is resolved', async () => {
       db.supportTicket.findFirst.mockResolvedValue({ id: 10, status: 'RESOLVED', subject: 'x', store: { name: 'Store A' } });
-      db.supportTicketMessage.create.mockResolvedValue({ id: 5 });
 
       const res = await request(app).post('/api/v1/support/tickets/10/messages').set(auth(1)).send({ body: 'Vẫn còn lỗi' });
 
-      expect(res.status).toBe(201);
-      expect(res.body.data.status).toBe('OPEN');
-      expect(db.supportTicket.update).toHaveBeenCalledWith({
-        where: { id: 10 },
-        data: expect.objectContaining({ status: 'OPEN', resolvedAt: null, lastStoreMessageAt: expect.any(Date) }),
-      });
+      expect(res.status).toBe(409);
+      expect(db.supportTicketMessage.create).not.toHaveBeenCalled();
+      expect(db.supportTicket.update).not.toHaveBeenCalled();
     });
 
     it('does not let admins use the store endpoints', async () => {
