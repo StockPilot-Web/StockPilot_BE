@@ -152,7 +152,7 @@ Additive response fields (existing fields are unchanged):
 | `historyDays` | exposure-based history depth used by the estimates (capped at 90) |
 | `coverage.reorderQuantity` | suggested order quantity when available stock is at or below the reorder point, else `0` |
 | `risk.daysWithoutSale` | days since the last sale, or since first stock-in when the SKU never sold |
-| `engineVersion` | `DECISION_ENGINE_V2` |
+| `engineVersion` | `DECISION_ENGINE_V2.3` |
 
 Role projection (D9): `WAREHOUSE_STAFF` receive an allowlisted view: no `costPrice`, `minimumPrice`, `expectedMarginPct`, `deadStockCostValue`, `pricingEvaluation`, or margin/markdown config; `pricing` contains only `sellingPrice` and `factors` is `[]`.
 

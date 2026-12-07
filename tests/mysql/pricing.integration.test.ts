@@ -1,5 +1,6 @@
 import { Prisma, PrismaClient } from '@prisma/client';
 import { PricingService } from '../../src/modules/pricing/pricing.service';
+import { DECISION_ENGINE_VERSION } from '../../src/modules/decision-engine/engine-defaults';
 
 const rawDbUrl = process.env.TEST_DATABASE_URL;
 
@@ -105,7 +106,7 @@ const isLiveDb = Boolean(rawDbUrl && isSafeTestDatabase(rawDbUrl));
         confidence: 80,
         reasonJson: { test: true },
         status: 'PENDING',
-        engineVersion: 'DECISION_ENGINE_V1',
+        engineVersion: DECISION_ENGINE_VERSION,
         expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
       },
     });
@@ -181,7 +182,7 @@ const isLiveDb = Boolean(rawDbUrl && isSafeTestDatabase(rawDbUrl));
         confidence: 80,
         reasonJson: { test: true },
         status: 'PENDING',
-        engineVersion: 'DECISION_ENGINE_V1',
+        engineVersion: DECISION_ENGINE_VERSION,
         expiresAt: new Date(Date.now() - 1000),
       },
     });

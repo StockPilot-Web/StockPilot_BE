@@ -883,6 +883,7 @@ describe('Decision Engine & Historical Sales Pipeline Integration', () => {
         currentPrice: 200000,
         recommendedPrice: 164000,
         status: 'PENDING',
+        engineVersion: DECISION_ENGINE_VERSION,
         stockItem: { sellingPrice: 200000 },
       });
       (prisma.pricingRecommendation.update as jest.Mock).mockResolvedValue({ id: 99, status: 'ACCEPTED' });
@@ -928,6 +929,7 @@ describe('Decision Engine & Historical Sales Pipeline Integration', () => {
         currentPrice: 200000,
         recommendedPrice: 164000,
         status: 'PENDING',
+        engineVersion: DECISION_ENGINE_VERSION,
         reasonJson: {},
         stockItem: { sellingPrice: 200000, costPrice: 100000 },
       });

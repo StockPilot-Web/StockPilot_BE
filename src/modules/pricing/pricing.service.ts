@@ -2,7 +2,7 @@ import { PrismaClient, Prisma, RecommendationStatus } from '@prisma/client';
 import { prisma as defaultPrisma } from '../../config/db';
 import { ConflictError, NotFoundError, ValidationError } from '../../common/errors/app-error';
 import { DemandTrend } from '../decision-engine/demand-metrics.service';
-import { DEFAULT_ENGINE_CONFIG } from '../decision-engine/engine-config.service';
+import { DEFAULT_ENGINE_CONFIG, DECISION_ENGINE_VERSION } from '../decision-engine/engine-config.service';
 import { DecisionDataStatus, PricingEvaluator, PricingEvaluationResult } from '../decision-engine/pricing-evaluator';
 import { AuditLogService } from '../../common/services/audit-log.service';
 import { BusinessSyncService } from '../../common/services/business-sync.service';
@@ -134,7 +134,7 @@ export class PricingService {
       overstockScore,
       stockoutScore,
       confidenceScore,
-      engineVersion = 'DECISION_ENGINE_V1',
+      engineVersion = DECISION_ENGINE_VERSION,
     } = input;
 
     const reasonJson = {
@@ -194,10 +194,20 @@ export class PricingService {
       limit: number;
     }
   ) {
+    const statusFilter = query.status === 'PENDING'
+      ? { status: 'PENDING' as const, engineVersion: DECISION_ENGINE_VERSION }
+      : query.status
+      ? { status: query.status }
+      : {
+          OR: [
+            { status: { not: 'PENDING' as const } },
+            { status: 'PENDING' as const, engineVersion: DECISION_ENGINE_VERSION },
+          ],
+        };
     const where: Prisma.PricingRecommendationWhereInput = {
       storeId,
       stockItem: { isActive: true, product: { isActive: true } },
-      ...(query.status ? { status: query.status } : {}),
+      ...statusFilter,
       ...(query.stockItemId ? { stockItemId: query.stockItemId } : {}),
     };
 
@@ -545,6 +555,13 @@ export class PricingService {
 
     if (rec.status !== 'PENDING') {
       throw new ConflictError(`Pricing recommendation is already ${rec.status}`);
+    }
+
+    if (rec.engineVersion !== DECISION_ENGINE_VERSION) {
+      throw new ConflictError('PRICING_RECOMMENDATION_STALE_ENGINE_VERSION', {
+        currentEngineVersion: DECISION_ENGINE_VERSION,
+        recommendationEngineVersion: rec.engineVersion,
+      });
     }
 
     if (rec.expiresAt && rec.expiresAt <= new Date()) {
