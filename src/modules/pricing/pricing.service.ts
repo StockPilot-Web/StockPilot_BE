@@ -196,6 +196,7 @@ export class PricingService {
   ) {
     const where: Prisma.PricingRecommendationWhereInput = {
       storeId,
+      stockItem: { isActive: true, product: { isActive: true } },
       ...(query.status ? { status: query.status } : {}),
       ...(query.stockItemId ? { stockItemId: query.stockItemId } : {}),
     };
@@ -523,7 +524,11 @@ export class PricingService {
 
     const rec = await tx.pricingRecommendation.findFirst({
       where: { id: recommendationId, storeId },
-      include: { stockItem: true },
+      include: {
+        stockItem: {
+          include: { product: { select: { isActive: true } } },
+        },
+      },
     });
 
     if (!rec) {
@@ -532,6 +537,10 @@ export class PricingService {
 
     if (rec.stockItemId !== stockItemId) {
       throw new ConflictError('STALE_PRICING_RECOMMENDATION');
+    }
+
+    if (rec.stockItem.isActive === false || rec.stockItem.product?.isActive === false) {
+      throw new ConflictError('PRICING_RECOMMENDATION_INACTIVE_PRODUCT');
     }
 
     if (rec.status !== 'PENDING') {
@@ -587,9 +596,10 @@ export class PricingService {
 
     const stockItem = await tx.stockItem.findFirst({
       where: { id: stockItemId, storeId },
+      include: { product: { select: { isActive: true } } },
     });
 
-    if (!stockItem) {
+    if (!stockItem || stockItem.isActive === false || stockItem.product?.isActive === false) {
       throw new NotFoundError('StockItem not found');
     }
 

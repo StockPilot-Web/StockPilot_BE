@@ -86,10 +86,13 @@ export class DecisionJobsService {
     try {
       const stockItems = await this.prisma.stockItem.findMany({
         where: { storeId, isActive: true },
-        select: { id: true },
+        select: { id: true, product: { select: { isActive: true } } },
         orderBy: { id: 'asc' },
       });
-      this.enqueueRecompute(storeId, stockItems.map((item) => item.id));
+      this.enqueueRecompute(
+        storeId,
+        stockItems.filter((item) => item.product?.isActive !== false).map((item) => item.id)
+      );
     } catch (error) {
       logger.warn('decision_config_change_enqueue_failed', { storeId, error });
     }

@@ -376,6 +376,7 @@ export class ProductService {
       const newSellingPrice = input.sellingPrice !== undefined ? input.sellingPrice : input.salePrice;
       const newCostPrice = input.costPrice;
       const newMinStock = input.minStockLevel !== undefined ? input.minStockLevel : input.alertThreshold;
+      const stockItemIds = existingProduct.stockItems.map((item) => item.id);
 
       if (
         newSellingPrice !== undefined ||
@@ -408,7 +409,6 @@ export class ProductService {
 
         // Pricing recommendations computed on the old price/cost basis must not be acceptable anymore,
         // and manual selling-price changes are recorded in PriceHistory (same transaction).
-        const stockItemIds = existingProduct.stockItems.map((item) => item.id);
         await PricingService.expirePendingRecommendations(tx, storeId, stockItemIds);
         if (newSellingPrice !== undefined) {
           const changed = existingProduct.stockItems.filter(
@@ -428,6 +428,18 @@ export class ProductService {
             });
           }
         }
+      }
+
+      if (input.isActive !== undefined) {
+        if (stockItemIds.length > 0) {
+          await tx.$queryRaw`
+            SELECT id
+            FROM stock_items
+            WHERE storeId = ${storeId} AND id IN (${Prisma.join(stockItemIds)})
+            FOR UPDATE
+          `;
+        }
+        await PricingService.expirePendingRecommendations(tx, storeId, stockItemIds);
       }
 
       const updated = await tx.product.update({

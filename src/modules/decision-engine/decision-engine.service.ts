@@ -295,7 +295,12 @@ export class DecisionEngineService {
     const [stockItem, snapshot, lastMovement, config] = await Promise.all([
       this.prisma.stockItem.findFirst({
         where: { id: stockItemId, storeId },
-        select: { id: true, updatedAt: true },
+        select: {
+          id: true,
+          updatedAt: true,
+          isActive: true,
+          product: { select: { isActive: true } },
+        },
       }),
       this.prisma.decisionSnapshot.findFirst({
         where: { storeId, stockItemId },
@@ -312,7 +317,7 @@ export class DecisionEngineService {
       }),
     ]);
 
-    if (!stockItem) {
+    if (!stockItem || stockItem.isActive === false || stockItem.product?.isActive === false) {
       throw new NotFoundError('Không tìm thấy mặt hàng (StockItem)');
     }
 
@@ -352,7 +357,12 @@ export class DecisionEngineService {
     // Taken before any read so that a source change during evaluation marks the snapshot stale.
     const calculatedAt = new Date().toISOString();
     const stockItem = await db.stockItem.findFirst({
-      where: { id: stockItemId, storeId },
+      where: {
+        id: stockItemId,
+        storeId,
+        isActive: true,
+        product: { isActive: true },
+      },
       include: {
         product: {
           include: { category: true },
@@ -582,7 +592,7 @@ export class DecisionEngineService {
   ) {
     const maxLiveSkus = limits.maxLiveSkus ?? env.DECISION_OVERVIEW_MAX_LIVE_SKUS;
     const stockItems = await this.prisma.stockItem.findMany({
-      where: { storeId, isActive: true },
+      where: { storeId, isActive: true, product: { isActive: true } },
       select: { id: true, updatedAt: true },
       orderBy: { id: 'asc' },
     });
@@ -835,7 +845,7 @@ export class DecisionEngineService {
 
     // 2. Recompute one bounded page of active StockItems
     const [totalSkus, page] = await Promise.all([
-      this.prisma.stockItem.count({ where: { storeId, isActive: true } }),
+      this.prisma.stockItem.count({ where: { storeId, isActive: true, product: { isActive: true } } }),
       this.recomputeStorePage(storeId, options),
     ]);
 
@@ -865,7 +875,7 @@ export class DecisionEngineService {
     const afterId = options.afterId ?? 0;
 
     const stockItems = await this.prisma.stockItem.findMany({
-      where: { storeId, isActive: true, id: { gt: afterId } },
+      where: { storeId, isActive: true, product: { isActive: true }, id: { gt: afterId } },
       orderBy: { id: 'asc' },
       take: limit,
       select: { id: true },
@@ -885,7 +895,9 @@ export class DecisionEngineService {
     const remaining =
       stockItems.length < limit
         ? 0
-        : await this.prisma.stockItem.count({ where: { storeId, isActive: true, id: { gt: lastId } } });
+        : await this.prisma.stockItem.count({
+            where: { storeId, isActive: true, product: { isActive: true }, id: { gt: lastId } },
+          });
 
     return {
       processed: stockItems.length,
