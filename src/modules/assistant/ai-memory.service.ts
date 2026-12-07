@@ -367,7 +367,11 @@ function resolveKnowledgeFilePath(): string {
   if (fs.existsSync(candidate2)) return candidate2;
   if (fs.existsSync(candidate3)) return candidate3;
 
-  return process.cwd().endsWith('backend') ? candidate1 : candidate2;
+  if (fs.existsSync(path.resolve(process.cwd(), 'backend/package.json'))) {
+    return candidate2;
+  }
+
+  return candidate1;
 }
 
 /**
@@ -382,6 +386,7 @@ function resolveKnowledgeFilePath(): string {
  */
 export class AiMemoryService {
   private readonly filePath: string;
+  private readonly isCustomFilePath: boolean;
   private readonly items: Map<string, KnowledgeItem> = new Map();
   private isSaving = false;
   private pendingSave = false;
@@ -389,6 +394,7 @@ export class AiMemoryService {
   private isBackfilling = false;
 
   constructor(customFilePath?: string) {
+    this.isCustomFilePath = Boolean(customFilePath);
     this.filePath = customFilePath || resolveKnowledgeFilePath();
     this.loadKnowledgeSync();
     // Launch non-blocking background vector backfill
@@ -402,8 +408,13 @@ export class AiMemoryService {
         if (!fs.existsSync(dir)) {
           fs.mkdirSync(dir, { recursive: true });
         }
-        fs.writeFileSync(this.filePath, JSON.stringify([], null, 2), 'utf-8');
-        return;
+        const seedPath = path.resolve(process.cwd(), 'data-seed/ai-knowledge.json');
+        if (!this.isCustomFilePath && fs.existsSync(seedPath)) {
+          fs.copyFileSync(seedPath, this.filePath);
+        } else {
+          fs.writeFileSync(this.filePath, JSON.stringify([], null, 2), 'utf-8');
+          return;
+        }
       }
 
       const raw = fs.readFileSync(this.filePath, 'utf-8');

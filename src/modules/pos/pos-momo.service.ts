@@ -7,6 +7,7 @@ import { ConflictError, NotFoundError, ValidationError } from '../../common/erro
 import { StockLedgerService } from '../inventory/stock-ledger.service';
 import { BusinessSyncService } from '../../common/services/business-sync.service';
 import { SecretEncryptionService } from '../../common/services/secret-encryption.service';
+import { logger } from '../../common/logger';
 
 const MOMO_CREATE_ENDPOINT = 'https://payment.momo.vn/v2/gateway/api/create';
 const MOMO_QUERY_ENDPOINT = 'https://payment.momo.vn/v2/gateway/api/query';
@@ -264,7 +265,7 @@ export class PosMomoService {
         }
       }
     } catch (apiErr) {
-      console.warn('MoMo Gateway create API warning:', apiErr);
+      logger.warn('momo_gateway_create_api_warning', { error: apiErr });
     }
 
     // Mã QR Cổng MoMo Doanh Nghiệp & Điểm bán

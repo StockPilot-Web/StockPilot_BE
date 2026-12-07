@@ -56,8 +56,8 @@ export class AiVaultService {
   private readonly maxStorageBytes: number;
 
   constructor() {
-    this.storageRoot = env.AI_STORAGE_ROOT || 'D:/AI_Memory';
-    this.dbPath = env.AI_SQLITE_DB_PATH || path.join(this.storageRoot, 'db/ai-brain.sqlite');
+    this.storageRoot = env.AI_STORAGE_ROOT || './data';
+    this.dbPath = env.AI_SQLITE_DB_PATH || path.join(this.storageRoot, 'ai-brain.sqlite');
     this.maxStorageBytes = (env.AI_MAX_STORAGE_GB || 100) * 1024 * 1024 * 1024;
     this.initDatabase();
   }

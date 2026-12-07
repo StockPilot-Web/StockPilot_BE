@@ -1,4 +1,5 @@
 import { env } from '../../config/env';
+import { logger } from '../logger';
 
 export interface TurnstileVerificationResult {
   success: boolean;
@@ -60,7 +61,7 @@ export class TurnstileService {
 
       if (!response.ok) {
         const errorText = await response.text().catch(() => '');
-        console.error('[Turnstile] Cloudflare API error HTTP', response.status, errorText);
+        logger.error('turnstile_api_http_error', { status: response.status, errorText });
         return {
           success: false,
           error: `Không thể kết nối đến máy chủ xác thực CAPTCHA (HTTP ${response.status})`,
@@ -75,7 +76,7 @@ export class TurnstileService {
       };
 
       if (!data.success) {
-        console.warn('[Turnstile] Verification failed with codes:', data['error-codes']);
+        logger.warn('turnstile_verification_failed', { errorCodes: data['error-codes'] });
         return {
           success: false,
           error: 'Xác thực CAPTCHA không hợp lệ hoặc đã hết hạn. Vui lòng thử lại.',
@@ -88,7 +89,7 @@ export class TurnstileService {
         challengeTs: data.challenge_ts,
       };
     } catch (err: any) {
-      console.error('[Turnstile] Verification exception:', err?.message || err);
+      logger.error('turnstile_verification_exception', { error: err });
       return {
         success: false,
         error: 'Lỗi kiểm tra bảo mật CAPTCHA. Vui lòng thử lại.',

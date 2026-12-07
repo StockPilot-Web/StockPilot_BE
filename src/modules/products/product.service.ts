@@ -9,6 +9,7 @@ import { PricingService } from '../pricing/pricing.service';
 import { BusinessSyncService } from '../../common/services/business-sync.service';
 import { HistoricalSalesService } from '../historical-sales/historical-sales.service';
 import { uploadImageBuffer } from '../upload/upload.service';
+import { logger } from '../../common/logger';
 
 export class ProductService {
   async listProducts(storeId: number, query?: any) {
@@ -235,7 +236,7 @@ export class ProductService {
         const uploaded = await uploadImageBuffer(buffer, 'stockpilot');
         finalImageUrl = uploaded.secureUrl || uploaded.url;
       } catch (err) {
-        console.warn('Backend Cloudinary upload error:', err);
+        logger.warn('cloudinary_upload_failed', { error: err });
         finalImageUrl = null;
       }
     }
@@ -366,7 +367,7 @@ export class ProductService {
         const uploaded = await uploadImageBuffer(buffer, 'stockpilot');
         finalImageUrl = uploaded.secureUrl || uploaded.url;
       } catch (err) {
-        console.warn('Backend Cloudinary upload error:', err);
+        logger.warn('cloudinary_upload_failed', { error: err });
         finalImageUrl = null;
       }
     }

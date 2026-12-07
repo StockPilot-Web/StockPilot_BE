@@ -7,6 +7,7 @@ import { SecretEncryptionService } from '../../common/services/secret-encryption
 import { PAYOS_CONFIG_UNREADABLE_MESSAGE } from '../store-payment-config/store-payment-config.service';
 import { StockLedgerService } from '../inventory/stock-ledger.service';
 import { BusinessSyncService } from '../../common/services/business-sync.service';
+import { logger } from '../../common/logger';
 
 export interface CreatePayosLinkItem {
   stockItemId: number;
@@ -54,7 +55,7 @@ export class PosPayosService {
       return { clientId, apiKey, checksumKey };
     } catch (err) {
       // Configured but unreadable (encryption key changed): say so instead of "not configured".
-      console.error(`[PayOS] Không thể giải mã credentials cho storeId ${storeId}:`, err);
+      logger.error('payos_credentials_decrypt_failed', { storeId, error: err });
       throw new ValidationError(PAYOS_CONFIG_UNREADABLE_MESSAGE);
     }
   }
@@ -415,7 +416,7 @@ export class PosPayosService {
           },
         }).catch(() => {});
 
-        console.error(`[PayOS] Hết thời gian chờ tạo link order ${order.orderNumber}. Giữ trạng thái PENDING để đối soát an toàn.`);
+        logger.error('payos_create_link_timeout', { orderNumber: order.orderNumber, message: createError?.message });
         throw new ValidationError(
           `Kết nối đến PayOS bị gián đoạn hoặc hết thời gian chờ: ${createError.message || 'ETIMEDOUT'}. Đơn hàng được giữ lại để đối soát tự động.`
         );
@@ -426,7 +427,7 @@ export class PosPayosService {
       await this.db.orderItem.deleteMany({ where: { orderId: order.id } }).catch(() => {});
       await this.db.order.delete({ where: { id: order.id } }).catch(() => {});
 
-      console.error(`[PayOS] Tạo Payment Link bị từ chối rõ ràng cho order ${order.orderNumber}:`, createError?.message);
+      logger.error('payos_create_link_rejected', { orderNumber: order.orderNumber, message: createError?.message });
       throw new ValidationError(`PayOS từ chối yêu cầu: ${createError?.message || 'Không thể tạo link thanh toán'}`);
     }
 
@@ -520,7 +521,7 @@ export class PosPayosService {
 
       payosRes = await payOS.paymentRequests.get(orderCode);
     } catch (err: any) {
-      console.error(`[PayOS Polling] Lỗi kiểm tra trạng thái orderCode ${orderCode}:`, err?.message);
+      logger.error('payos_polling_error', { orderCode, message: err?.message });
       return { isPaid: false, status: payment.status, error: err?.message };
     }
 
@@ -617,7 +618,7 @@ export class PosPayosService {
     })) as any;
 
     if (!payment || !payment.order) {
-      console.warn(`[PayOS Webhook] Không tìm thấy Payment với orderCode ${orderCode}`);
+      logger.warn('payos_webhook_payment_not_found', { orderCode });
       return { success: false, message: 'Payment not found' };
     }
 
@@ -627,14 +628,14 @@ export class PosPayosService {
     // 2. Lấy cấu hình Checksum Key của đúng Store đó
     const creds = await this.getStorePayosCredentials(storeId);
     if (!creds) {
-      console.error(`[PayOS Webhook] Store ${storeId} chưa cấu hình hoặc đã tắt PayOS`);
+      logger.error('payos_webhook_store_not_configured', { storeId, orderCode });
       throw new ValidationError('Cửa hàng chưa kích hoạt cấu hình cổng PayOS');
     }
 
     // 3. Xác thực chữ ký số bằng Checksum Key của Cửa hàng
     const isValidSignature = this.verifyPayosSignature(payload.data, signature, creds.checksumKey);
     if (!isValidSignature) {
-      console.error(`[PayOS Webhook] Chữ ký không hợp lệ cho Store ${storeId}, orderCode: ${orderCode}`);
+      logger.error('payos_webhook_invalid_signature', { storeId, orderCode });
       throw new ValidationError('Chữ ký số Webhook không hợp lệ');
     }
 
@@ -657,14 +658,14 @@ export class PosPayosService {
 
     // 4b. Nếu đơn hàng đã bị hủy trước đó mà lại nhận được Webhook báo thành công
     if (payment.status === PaymentStatus.CANCELED || order.status === 'CANCELED') {
-      console.warn(`[PayOS Webhook] Nhận được thanh toán cho đơn hàng đã bị hủy: ${order.orderNumber}`);
+      logger.warn('payos_webhook_canceled_order_paid', { orderNumber: order.orderNumber, orderCode });
       return { success: true, message: 'Payment received for canceled order' };
     }
 
     // 5. Đối soát số tiền giao dịch
     const expectedAmount = Math.round(Number(payment.amount));
     if (amount !== undefined && Number(amount) !== expectedAmount) {
-      console.error(`[PayOS Webhook] Lệch số tiền: PayOS báo ${amount}, đơn hàng yêu cầu ${expectedAmount}`);
+      logger.error('payos_webhook_amount_mismatch', { orderNumber: order.orderNumber, reportedAmount: amount, expectedAmount });
       throw new ValidationError('Số tiền thanh toán không khớp với đơn hàng');
     }
 
@@ -736,19 +737,19 @@ export class PosPayosService {
           },
         });
         if (marked.count > 0) {
-          console.error(`[PayOS] Đơn ${order.orderNumber} đã thanh toán nhưng chưa xuất kho được, cần đối soát:`, transErr.message);
+          logger.error('payos_paid_reconciliation_required', { orderNumber: order.orderNumber, message: transErr.message });
         }
         return;
       }
       // Rethrow real failures so PayOS retries the webhook instead of treating an unsettled order as done.
       if (!isConcurrentSettlementConflict(transErr)) throw transErr;
-      console.warn(`[PayOS] Trùng thanh toán hoặc xung đột đơn ${order.orderNumber}:`, transErr?.message);
+      logger.warn('payos_concurrent_settlement_conflict', { orderNumber: order.orderNumber, message: transErr?.message });
     }
 
     if (isTransitioned) {
       BusinessSyncService.getInstance(this.db)
         .syncAfterSale(storeId, order.items.map((it: any) => it.stockItemId))
-        .catch((err) => console.error('[PayOS] syncAfterSale error:', err));
+        .catch((err) => logger.error('payos_sync_after_sale_error', { orderNumber: order.orderNumber, error: err }));
     }
   }
 }
