@@ -56,10 +56,12 @@ services:
       TRUST_PROXY: ${TRUST_PROXY:-3}
       AI_STORAGE_ROOT: ${AI_STORAGE_ROOT:-/app/ai_memory}
       AI_SQLITE_DB_PATH: ${AI_SQLITE_DB_PATH:-/app/ai_memory/db/ai-brain.sqlite}
+      SCANNER_SESSIONS_PATH: ${SCANNER_SESSIONS_PATH:-/app/data/scanner/scanner-sessions.json}
     ports:
       - "127.0.0.1:5000:5000"
     volumes:
       - uploads_data:/app/data/uploads
+      - scanner_data:/app/data/scanner
       - ai_memory_data:/app/ai_memory
     networks:
       - stockpilot-net
@@ -83,6 +85,7 @@ services:
 volumes:
   mysql_data:
   uploads_data:
+  scanner_data:
   ai_memory_data:
 
 networks:
