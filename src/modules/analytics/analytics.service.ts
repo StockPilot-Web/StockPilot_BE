@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '../../config/db';
 import { toNumber } from '../../common/utils/decimal';
 import { toBusinessDateKey } from '../../common/utils/business-date';
+import { validPendingRecommendationWhere } from '../pricing/pending-recommendation';
 
 export interface AnalyticsQueryOptions {
   timeRange?: string; // 'today' | '7d' | '30d' | 'month' | 'last_month' | 'year' | 'custom'
@@ -756,7 +757,9 @@ export class AnalyticsService {
     // Active alerts count
     const [openAlertsCount, pendingRecsCount] = await Promise.all([
       prisma.alert?.count ? prisma.alert.count({ where: { storeId, status: { in: ['OPEN', 'ACKNOWLEDGED'] } } }) : Promise.resolve(0),
-      prisma.pricingRecommendation?.count ? prisma.pricingRecommendation.count({ where: { storeId, status: 'PENDING' } }) : Promise.resolve(0),
+      prisma.pricingRecommendation?.count
+        ? prisma.pricingRecommendation.count({ where: validPendingRecommendationWhere(storeId) })
+        : Promise.resolve(0),
     ]);
 
     return {

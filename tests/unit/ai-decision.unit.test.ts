@@ -185,7 +185,12 @@ describe('AiDecisionService', () => {
       expect(llm.complete).not.toHaveBeenCalled();
       expect(prisma.aiInteraction.create).not.toHaveBeenCalled();
       expect(prisma.pricingRecommendation.findMany.mock.calls[0][0].where).toEqual({
-        storeId: 1, status: 'PENDING', action: { not: 'MAINTAIN' }, OR: [{ expiresAt: null }, { expiresAt: { gt: NOW } }],
+        storeId: 1,
+        status: 'PENDING',
+        engineVersion: 'DECISION_ENGINE_V2.3',
+        stockItem: { is: { isActive: true, product: { is: { isActive: true } } } },
+        action: { not: 'MAINTAIN' },
+        OR: [{ expiresAt: null }, { expiresAt: { gt: NOW } }],
       });
       expect(prisma.alert.findMany.mock.calls[0][0].where).toEqual({ storeId: 1, status: 'OPEN' });
     });

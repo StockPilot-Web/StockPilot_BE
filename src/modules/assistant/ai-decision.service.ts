@@ -11,6 +11,7 @@ import { aiMemoryService, calculateHybridSimilarity } from './ai-memory.service'
 import { LlmFailureReason, LlmResult, LlmUnavailableError, OpenAiClient } from './llm/openai-client';
 import { rankSuggestions, ReorderCandidate } from './suggestion-ranking';
 import { MultiAgentOrchestrator } from './agents/multi-agent.orchestrator';
+import { validPendingRecommendationWhere } from '../pricing/pending-recommendation';
 
 export type { ActionSuggestion, SuggestionKind } from './suggestion-ranking';
 
@@ -196,7 +197,11 @@ export class AiDecisionService {
           ? p.alert.aggregate({ where: { storeId }, _count: true, _max: { updatedAt: true } })
           : Promise.resolve(null),
         p.pricingRecommendation?.aggregate
-          ? p.pricingRecommendation.aggregate({ where: { storeId }, _count: true, _max: { createdAt: true } })
+          ? p.pricingRecommendation.aggregate({
+              where: validPendingRecommendationWhere(storeId),
+              _count: true,
+              _max: { createdAt: true, expiresAt: true, updatedAt: true },
+            })
           : Promise.resolve(null),
         // Imported sales history changes revenue answers too.
         p.historicalSale?.aggregate
@@ -210,7 +215,14 @@ export class AiDecisionService {
         i: [items._count, items._max?.updatedAt?.toISOString?.() ?? null],
         b: [balances._sum?.quantity ?? 0, balances._sum?.reservedQuantity ?? 0, balances._max?.updatedAt?.toISOString?.() ?? null],
         a: alerts ? [alerts._count, alerts._max?.updatedAt?.toISOString?.() ?? null] : null,
-        p: pricing ? [pricing._count, pricing._max?.createdAt?.toISOString?.() ?? null] : null,
+        p: pricing
+          ? [
+              pricing._count,
+              pricing._max?.createdAt?.toISOString?.() ?? null,
+              pricing._max?.expiresAt?.toISOString?.() ?? null,
+              pricing._max?.updatedAt?.toISOString?.() ?? null,
+            ]
+          : null,
         h: history ? [history._count, history._max?.createdAt?.toISOString?.() ?? null] : null,
       });
 
@@ -356,7 +368,7 @@ export class AiDecisionService {
         }),
         canSeeFinancials
           ? this.prisma.pricingRecommendation.findMany({
-              where: { storeId, status: 'PENDING' },
+              where: validPendingRecommendationWhere(storeId),
               select: {
                 id: true,
                 action: true,
@@ -1119,7 +1131,7 @@ export class AiDecisionService {
       financial
         ? this.prisma.pricingRecommendation.findMany({
             // MAINTAIN changes nothing; expired recommendations can no longer be approved.
-            where: { storeId, status: 'PENDING', action: { not: 'MAINTAIN' }, OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
+            where: { ...validPendingRecommendationWhere(storeId, now), action: { not: 'MAINTAIN' } },
             orderBy: [{ riskScore: 'desc' }, { createdAt: 'desc' }],
             take: 20,
             select: {

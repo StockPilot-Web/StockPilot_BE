@@ -15,6 +15,7 @@ import { ConflictError, NotFoundError, ValidationError } from '../../common/erro
 import { AuditLogService } from '../../common/services/audit-log.service';
 import { BusinessSyncService } from '../../common/services/business-sync.service';
 import { PricingService } from '../pricing/pricing.service';
+import { validPendingRecommendationWhere } from '../pricing/pending-recommendation';
 import { HistoricalSalesService } from '../historical-sales/historical-sales.service';
 
 export interface ImportIssue {
@@ -1090,6 +1091,7 @@ export class ImportExportService {
    * Export Decision Engine Reports as CSV
    */
   async exportDecisionReportCsv(storeId: number): Promise<string> {
+    const now = new Date();
     const stockItems = await this.prisma.stockItem.findMany({
       where: { storeId, isActive: true },
       include: {
@@ -1099,7 +1101,7 @@ export class ImportExportService {
           where: { status: { in: ['OPEN', 'ACKNOWLEDGED'] } },
         },
         pricingRecommendations: {
-          where: { status: 'PENDING' },
+          where: validPendingRecommendationWhere(storeId, now),
         },
       },
       orderBy: { sku: 'asc' },
@@ -1201,6 +1203,7 @@ export class ImportExportService {
    */
   async exportPricingRecommendationsCsv(storeId: number): Promise<string> {
     const recs = await this.prisma.pricingRecommendation.findMany({
+      // This endpoint intentionally exports the complete store history, including expired and old-engine rows.
       where: { storeId },
       include: { stockItem: true },
       orderBy: { createdAt: 'desc' },

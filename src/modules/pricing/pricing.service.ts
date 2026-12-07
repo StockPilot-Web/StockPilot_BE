@@ -6,6 +6,7 @@ import { DEFAULT_ENGINE_CONFIG, DECISION_ENGINE_VERSION } from '../decision-engi
 import { DecisionDataStatus, PricingEvaluator, PricingEvaluationResult } from '../decision-engine/pricing-evaluator';
 import { AuditLogService } from '../../common/services/audit-log.service';
 import { BusinessSyncService } from '../../common/services/business-sync.service';
+import { validPendingRecommendationWhere } from './pending-recommendation';
 
 export interface PricingEvaluationInput {
   storeId: number;
@@ -194,19 +195,19 @@ export class PricingService {
       limit: number;
     }
   ) {
+    const now = new Date();
     const statusFilter = query.status === 'PENDING'
-      ? { status: 'PENDING' as const, engineVersion: DECISION_ENGINE_VERSION }
+      ? validPendingRecommendationWhere(storeId, now)
       : query.status
       ? { status: query.status }
       : {
           OR: [
             { status: { not: 'PENDING' as const } },
-            { status: 'PENDING' as const, engineVersion: DECISION_ENGINE_VERSION },
+            validPendingRecommendationWhere(storeId, now),
           ],
         };
     const where: Prisma.PricingRecommendationWhereInput = {
       storeId,
-      stockItem: { isActive: true, product: { isActive: true } },
       ...statusFilter,
       ...(query.stockItemId ? { stockItemId: query.stockItemId } : {}),
     };

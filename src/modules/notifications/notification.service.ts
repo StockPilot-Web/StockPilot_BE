@@ -3,6 +3,7 @@ import { prisma as defaultPrisma } from '../../config/db';
 import { NotFoundError } from '../../common/errors/app-error';
 import { logger } from '../../common/logger';
 import { NotificationListQuery } from './notification.schema';
+import { validPendingRecommendationWhere } from '../pricing/pending-recommendation';
 
 export interface NotificationViewerOptions {
   /** D9: pricing recommendation notifications are owner-only. Defaults to true for backward compatibility. */
@@ -51,7 +52,7 @@ export class NotificationService {
       // 2. Đồng bộ đề xuất giá AI thực tế (Pricing Recommendations) - chỉ dành cho Chủ cửa hàng (D9)
       const pendingPricing = includePricing
         ? await this.prisma.pricingRecommendation.findMany({
-            where: { storeId, status: 'PENDING' },
+            where: validPendingRecommendationWhere(storeId),
             orderBy: { id: 'asc' },
             take: 4,
             include: { stockItem: { include: { product: true } } },
@@ -149,12 +150,28 @@ export class NotificationService {
 
     const page = query.page || 1;
     const limit = query.limit || 20;
+    const validPricingIds = includePricing && this.prisma.pricingRecommendation?.findMany
+      ? (await this.prisma.pricingRecommendation.findMany({
+          where: validPendingRecommendationWhere(storeId),
+          select: { id: true },
+        })).map((recommendation) => String(recommendation.id))
+      : null;
     const where: Prisma.NotificationWhereInput = {
       storeId,
       userId,
       ...(query.isRead !== undefined ? { isRead: query.isRead } : {}),
-      // Hide pricing rows created for non-owners before the D9 fix; NULL entityType rows stay visible.
-      ...(includePricing ? {} : { OR: [{ entityType: null }, { entityType: { not: 'PRICING' } }] }),
+      // Pricing notifications remain visible only while their recommendation is actionable.
+      ...(validPricingIds
+        ? {
+            OR: [
+              { entityType: null },
+              { entityType: { not: 'PRICING' } },
+              { entityType: 'PRICING', entityId: { in: validPricingIds } },
+            ],
+          }
+        : includePricing
+        ? {}
+        : { OR: [{ entityType: null }, { entityType: { not: 'PRICING' } }] }),
     };
 
     const [items, total] = await Promise.all([

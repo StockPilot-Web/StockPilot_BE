@@ -6,6 +6,7 @@ import { toNumber } from '../../common/utils/decimal';
 import { canViewFinancials } from '../../common/utils/role-access';
 import { TaxSupportService } from '../tax-support/tax-support.service';
 import { AnalyticsService } from '../analytics/analytics.service';
+import { validPendingRecommendationWhere } from '../pricing/pending-recommendation';
 
 function formatVND(n: number): string {
   return Math.round(n).toLocaleString('vi-VN') + ' đ';
@@ -82,9 +83,8 @@ export class AssistantService {
     const recommendation = canSeeFinancials
       ? await this.prisma.pricingRecommendation.findFirst({
           where: {
-            storeId,
+            ...validPendingRecommendationWhere(storeId),
             stockItemId,
-            status: 'PENDING',
           },
           select: {
             currentPrice: true,
@@ -189,7 +189,7 @@ export class AssistantService {
 
     const pendingRecsCount = canSeeFinancials
       ? await this.prisma.pricingRecommendation.count({
-          where: { storeId, status: 'PENDING' },
+          where: validPendingRecommendationWhere(storeId),
         })
       : 0;
 
@@ -960,7 +960,7 @@ export class AssistantService {
         return restricted();
       }
       const recs = await this.prisma.pricingRecommendation.findMany({
-        where: { storeId, status: 'PENDING' },
+        where: validPendingRecommendationWhere(storeId),
         include: { stockItem: true },
       });
 
@@ -1113,7 +1113,7 @@ export class AssistantService {
         return restricted();
       }
       const recs = await this.prisma.pricingRecommendation.findMany({
-        where: { storeId, status: 'PENDING', action: 'DECREASE' },
+        where: { ...validPendingRecommendationWhere(storeId), action: 'DECREASE' },
         include: { stockItem: { select: { sku: true, name: true } } },
         orderBy: [{ riskScore: 'desc' }, { createdAt: 'desc' }],
         take: 6,
