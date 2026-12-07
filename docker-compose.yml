@@ -57,11 +57,13 @@ services:
       # Đường dẫn lưu trữ bền vững cho SQLite AI Vault & JSON trong named volume ai_vault_data.
       AI_STORAGE_ROOT: ${AI_STORAGE_ROOT:-/app/data}
       AI_SQLITE_DB_PATH: ${AI_SQLITE_DB_PATH:-/app/data/ai-brain.sqlite}
+      SCANNER_SESSIONS_PATH: ${SCANNER_SESSIONS_PATH:-/app/data/scanner/scanner-sessions.json}
     ports:
       - "127.0.0.1:5000:5000"
     volumes:
       - ai_vault_data:/app/data
       - uploads_data:/app/data/uploads
+      - scanner_data:/app/data/scanner
     networks:
       - stockpilot-net
 
@@ -85,6 +87,7 @@ volumes:
   mysql_data:
   ai_vault_data:
   uploads_data:
+  scanner_data:
 
 networks:
   stockpilot-net:

@@ -28,7 +28,9 @@ const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O/1/I confusion
 
 // ─── File persistence ────────────────────────────────────────────────────────
 // Lưu sessions xuống file JSON để survive server restart
-const SESSIONS_FILE = path.join(process.cwd(), 'data', 'scanner-sessions.json');
+const SESSIONS_FILE =
+  process.env.SCANNER_SESSIONS_PATH ||
+  path.join(process.cwd(), 'data', 'scanner-sessions.json');
 
 function ensureDataDir() {
   const dir = path.dirname(SESSIONS_FILE);
