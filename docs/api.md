@@ -119,7 +119,7 @@ Supported mutation endpoints accept `Idempotency-Key`.
 | PUT | `/decision-engine/config` | Bearer | `SHOP_OWNER` | Yes | partial engine config fields | updated config; `400` unless `lowRiskThreshold < highRiskThreshold < criticalRiskThreshold` and `slowMovingDays < deadStockDays` after merging | No |
 | GET | `/decision-engine/policy/:stockItemId?` | Bearer | Compatibility alias | Yes | optional path `stockItemId` | same config/policy behavior | No |
 | PUT | `/decision-engine/policy/:stockItemId?` | Bearer | Compatibility alias | Yes | same as config update | same response | No |
-| GET | `/alerts` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | `{ status?, type?, severity?, stockItemId?, page?, limit? }` | alert page | No |
+| GET | `/alerts` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | `{ status?, type?, severity?, stockItemId?, page?, limit? }` | alert page; `PRICE_ANOMALY` is owner-only | No |
 | POST | `/alerts/:id/acknowledge` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | path `id`, optional `{ note? }` (max 500) | acknowledged alert; staff acknowledgement notifies store owners; `409 ALERT_ALREADY_RESOLVED` | No |
 | POST | `/alerts/:id/resolve` | Bearer | `SHOP_OWNER` | Yes | path `id` | resolved alert (idempotent) | No |
 | GET | `/pricing` | Bearer | `SHOP_OWNER` | Yes | `{ status?, stockItemId?, page?, limit? }` | recommendation page | No |

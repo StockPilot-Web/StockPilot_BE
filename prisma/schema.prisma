@@ -64,6 +64,7 @@ enum AlertType {
   SLOW_MOVING
   DEAD_STOCK
   UNUSUAL_DEMAND
+  PRICE_ANOMALY
 }
 
 enum AlertSeverity {
@@ -692,6 +693,8 @@ model EngineConfig {
   minimumMarginPct Decimal @default(0.20) @db.Decimal(6, 4)
   maxMarkdownPct   Decimal @default(0.30) @db.Decimal(6, 4)
   maxMarkupPct     Decimal @default(0.20) @db.Decimal(6, 4)
+  // Maximum allowed markup over cost before a price-review alert is raised.
+  maxCostMarkupPct Decimal @default(1000.00) @db.Decimal(10, 2)
 
   lowRiskThreshold      Int @default(25)
   highRiskThreshold     Int @default(50)

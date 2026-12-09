@@ -28,6 +28,7 @@ export interface ResolvedEngineConfig {
   minimumMarginPct: number;
   maxMarkdownPct: number;
   maxMarkupPct: number;
+  maxCostMarkupPct: number;
   lowRiskThreshold: number;
   highRiskThreshold: number;
   criticalRiskThreshold: number;
@@ -52,6 +53,8 @@ export const DEFAULT_ENGINE_CONFIG: ResolvedEngineConfig = {
   minimumMarginPct: 0.20,
   maxMarkdownPct: 0.30,
   maxMarkupPct: 0.20,
+  // This is a review threshold, not a price ceiling. Shops can override it per their category mix.
+  maxCostMarkupPct: 1000,
   lowRiskThreshold: 25,
   highRiskThreshold: 50,
   criticalRiskThreshold: 75,

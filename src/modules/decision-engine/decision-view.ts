@@ -11,7 +11,7 @@ import type { ResolvedEngineConfig } from './engine-config.service';
  * middleware remains as a second layer.
  */
 
-export type StaffEngineConfigView = Omit<ResolvedEngineConfig, 'minimumMarginPct' | 'maxMarkdownPct' | 'maxMarkupPct'>;
+export type StaffEngineConfigView = Omit<ResolvedEngineConfig, 'minimumMarginPct' | 'maxMarkdownPct' | 'maxMarkupPct' | 'maxCostMarkupPct'>;
 
 export type StaffSkuDecisionView = Pick<
   SkuDecisionAnalysisResult,

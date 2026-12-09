@@ -29,6 +29,7 @@ export const updateEngineConfigSchema = z.object({
   minimumMarginPct: z.coerce.number().min(0).max(1).optional(),
   maxMarkdownPct: z.coerce.number().min(0).max(1).optional(),
   maxMarkupPct: z.coerce.number().min(0).max(1).optional(),
+  maxCostMarkupPct: z.coerce.number().min(0).max(100000).optional(),
   lowRiskThreshold: z.coerce.number().int().min(0).max(100).optional(),
   highRiskThreshold: z.coerce.number().int().min(0).max(100).optional(),
   criticalRiskThreshold: z.coerce.number().int().min(0).max(100).optional(),

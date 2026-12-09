@@ -146,6 +146,22 @@ const isLiveDb = Boolean(rawDbUrl && isSafeTestDatabase(rawDbUrl));
     expect(rec).toMatchObject({ status: 'PENDING', action: 'INCREASE' });
   });
 
+  it('raises an owner-only price anomaly for extreme markup and clears it after correction', async () => {
+    const { store, stockItem } = await createFixture();
+
+    await prisma.stockItem.update({ where: { id: stockItem.id }, data: { costPrice: 1_000, sellingPrice: 1_000_000 } });
+    await service.recomputeSku(store.id, stockItem.id);
+
+    const anomaly = await prisma.alert.findFirstOrThrow({ where: { storeId: store.id, type: 'PRICE_ANOMALY' } });
+    expect(anomaly).toMatchObject({ status: 'OPEN', severity: 'CRITICAL' });
+    expect(anomaly.reasonJson).toMatchObject({ costPrice: 1_000, sellingPrice: 1_000_000, reviewOnly: true });
+    expect(await prisma.pricingRecommendation.count({ where: { storeId: store.id, status: 'PENDING' } })).toBe(0);
+
+    await prisma.stockItem.update({ where: { id: stockItem.id }, data: { sellingPrice: 11_000 } });
+    await service.recomputeSku(store.id, stockItem.id);
+    expect((await prisma.alert.findFirstOrThrow({ where: { storeId: store.id, type: 'PRICE_ANOMALY' } })).status).toBe('RESOLVED');
+  });
+
   it('serializes concurrent recomputations of the same SKU without duplicates or errors', async () => {
     const { store, stockItem } = await createFixture();
 

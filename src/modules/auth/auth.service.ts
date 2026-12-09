@@ -345,15 +345,22 @@ export class AuthService {
       throw new UnauthenticatedError('Tài khoản hoặc mật khẩu không chính xác');
     }
 
-    if (!user.isActive || (user.storeId && !user.store?.isActive)) {
-      await loginGuard.recordFailure(input.email, 'INACTIVE_ACCOUNT', attempt);
-      throw new UnauthenticatedError('Tài khoản hoặc mật khẩu không chính xác');
-    }
-
     const isMatch = await comparePassword(input.password, user.passwordHash);
     if (!isMatch) {
       await loginGuard.recordFailure(input.email, 'WRONG_PASSWORD', attempt);
       throw new UnauthenticatedError('Tài khoản hoặc mật khẩu không chính xác');
+    }
+
+    // Only disclose lock status after password verification so unauthenticated callers
+    // cannot enumerate whether an email exists or is locked.
+    if (!user.isActive) {
+      await loginGuard.recordFailure(input.email, 'INACTIVE_ACCOUNT', attempt);
+      throw new UnauthenticatedError('Tài khoản của bạn đã bị khóa. Vui lòng liên hệ quản trị viên hoặc chủ cửa hàng.');
+    }
+
+    if (user.storeId && !user.store?.isActive) {
+      await loginGuard.recordFailure(input.email, 'INACTIVE_ACCOUNT', attempt);
+      throw new UnauthenticatedError('Cửa hàng của bạn đang bị tạm khóa. Vui lòng liên hệ quản trị viên để được hỗ trợ.');
     }
 
     // Xác thực 2 lớp: chỉ áp dụng cho ADMIN đã tự bật (mặc định tắt)

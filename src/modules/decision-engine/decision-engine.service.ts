@@ -7,6 +7,7 @@ import { DemandMetricsService, DemandMetricsResult } from './demand-metrics.serv
 import { OverstockDetail, RiskEvaluator, SafetyStockResult } from './risk-evaluator';
 import { DecisionDataStatus, PricingEvaluator, PricingEvaluationResult } from './pricing-evaluator';
 import { DECISION_ENGINE_VERSION } from './engine-defaults';
+import { evaluatePriceAnomaly } from './price-anomaly';
 import { classifyRisk } from './risk-classification';
 import { AlertEvaluationInput, AlertService } from '../alerts/alert.service';
 import { PricingService } from '../pricing/pricing.service';
@@ -240,6 +241,16 @@ export class DecisionEngineService {
             criticalRiskThreshold: result.engineConfig.criticalRiskThreshold,
             slowMovingDays: result.engineConfig.slowMovingDays,
             deadStockDays: result.engineConfig.deadStockDays,
+            priceAnomaly: {
+              ...evaluatePriceAnomaly({
+                costPrice: result.pricing.costPrice,
+                sellingPrice: result.pricing.sellingPrice,
+                maxCostMarkupPct: result.engineConfig.maxCostMarkupPct,
+              }),
+              costPrice: result.pricing.costPrice,
+              sellingPrice: result.pricing.sellingPrice,
+              maxCostMarkupPct: result.engineConfig.maxCostMarkupPct,
+            },
           },
           tx
         );

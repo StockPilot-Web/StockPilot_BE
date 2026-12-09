@@ -211,7 +211,7 @@ describe('AuthService & AuthController comprehensive coverage', () => {
       prisma.user.findUnique.mockResolvedValueOnce(null);
       await expect(svc.login({ email: 'no@b.com', password: 'x' } as any)).rejects.toMatchObject({ statusCode: 401 });
 
-      // Inactive store
+      // Inactive store with correct password
       prisma.user.findUnique.mockResolvedValueOnce({
         id: 1,
         email: 'owner@example.com',
@@ -222,6 +222,35 @@ describe('AuthService & AuthController comprehensive coverage', () => {
       });
       await expect(svc.login({ email: 'owner@example.com', password: 'Secret123!' } as any)).rejects.toMatchObject({
         statusCode: 401,
+        message: expect.stringContaining('tạm khóa'),
+      });
+
+      // Inactive user with correct password
+      prisma.user.findUnique.mockResolvedValueOnce({
+        id: 2,
+        email: 'staff@example.com',
+        isActive: false,
+        storeId: 10,
+        store: { id: 10, isActive: true },
+        passwordHash: pwHash,
+      });
+      await expect(svc.login({ email: 'staff@example.com', password: 'Secret123!' } as any)).rejects.toMatchObject({
+        statusCode: 401,
+        message: expect.stringContaining('đã bị khóa'),
+      });
+
+      // Inactive user with wrong password still returns generic message
+      prisma.user.findUnique.mockResolvedValueOnce({
+        id: 2,
+        email: 'staff@example.com',
+        isActive: false,
+        storeId: 10,
+        store: { id: 10, isActive: true },
+        passwordHash: pwHash,
+      });
+      await expect(svc.login({ email: 'staff@example.com', password: 'WrongPassword' } as any)).rejects.toMatchObject({
+        statusCode: 401,
+        message: 'Tài khoản hoặc mật khẩu không chính xác',
       });
 
       // Wrong password

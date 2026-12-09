@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { PrismaClient, Prisma, AlertType, AlertSeverity, AlertStatus, Role } from '@prisma/client';
 import { prisma as defaultPrisma } from '../../config/db';
-import { ConflictError, NotFoundError } from '../../common/errors/app-error';
+import { ConflictError, ForbiddenError, NotFoundError } from '../../common/errors/app-error';
 import { AuditLogService } from '../../common/services/audit-log.service';
 import { PushNotificationService } from '../../common/services/push-notification.service';
 import { canViewFinancials } from '../../common/utils/role-access';
@@ -46,6 +46,15 @@ export interface AlertEvaluationInput {
   criticalRiskThreshold?: number;
   slowMovingDays?: number;
   deadStockDays?: number;
+  priceAnomaly?: {
+    isAnomaly: boolean;
+    severity: 'WARNING' | 'CRITICAL' | null;
+    markupPct: number | null;
+    thresholdPrice: number | null;
+    costPrice: number;
+    sellingPrice: number;
+    maxCostMarkupPct: number;
+  };
 }
 
 /**
@@ -165,6 +174,7 @@ export class AlertService {
       criticalRiskThreshold = 75,
       slowMovingDays = 60,
       deadStockDays = 90,
+      priceAnomaly,
     } = input;
 
     // Same categories as the Decision Engine overview (see risk-classification.ts).
@@ -307,7 +317,35 @@ export class AlertService {
       };
     }
 
-    const triggers = [stockoutTrigger, overstockTrigger, slowMovingTrigger, anomalyTrigger].filter(Boolean) as Array<
+    let priceAnomalyTrigger: {
+      type: AlertType;
+      severity: AlertSeverity;
+      riskScore: number;
+      title: string;
+      message: string;
+      reasonJson: Record<string, unknown>;
+    } | null = null;
+
+    if (priceAnomaly?.isAnomaly && priceAnomaly.severity) {
+      priceAnomalyTrigger = {
+        type: 'PRICE_ANOMALY',
+        severity: priceAnomaly.severity,
+        riskScore: priceAnomaly.severity === 'CRITICAL' ? 100 : 75,
+        title: `Giá bán bất thường: ${sku}`,
+        message: `Giá bán ${priceAnomaly.sellingPrice.toLocaleString('vi-VN')} đ cao hơn đáng kể so với giá nhập ${priceAnomaly.costPrice.toLocaleString('vi-VN')} đ. Cần kiểm tra lại dữ liệu hoặc xác nhận chiến lược giá.`,
+        reasonJson: {
+          ...analysisEvidence,
+          costPrice: priceAnomaly.costPrice,
+          sellingPrice: priceAnomaly.sellingPrice,
+          markupPct: priceAnomaly.markupPct === null ? null : Number(priceAnomaly.markupPct.toFixed(1)),
+          thresholdPrice: priceAnomaly.thresholdPrice,
+          maxCostMarkupPct: priceAnomaly.maxCostMarkupPct,
+          reviewOnly: true,
+        },
+      };
+    }
+
+    const triggers = [stockoutTrigger, overstockTrigger, slowMovingTrigger, anomalyTrigger, priceAnomalyTrigger].filter(Boolean) as Array<
       NonNullable<typeof stockoutTrigger>
     >;
 
@@ -379,6 +417,7 @@ export class AlertService {
       'SLOW_MOVING',
       'DEAD_STOCK',
       'UNUSUAL_DEMAND',
+      'PRICE_ANOMALY',
     ];
     for (const type of allPossibleTypes) {
       // If STOCKOUT is active, make sure LOW_STOCK is resolved
@@ -428,7 +467,11 @@ export class AlertService {
   ) {
     try {
       const storeUsers = await db.user.findMany({
-        where: { storeId, isActive: true, role: { in: ['SHOP_OWNER', 'WAREHOUSE_STAFF'] } },
+        where: {
+          storeId,
+          isActive: true,
+          role: alertType === 'PRICE_ANOMALY' ? 'SHOP_OWNER' : { in: ['SHOP_OWNER', 'WAREHOUSE_STAFF'] },
+        },
         select: { id: true },
       });
       if (storeUsers.length > 0) {
@@ -479,6 +522,7 @@ export class AlertService {
   ) {
     const where: Prisma.AlertWhereInput = {
       storeId,
+      ...(role === 'WAREHOUSE_STAFF' ? { type: { not: 'PRICE_ANOMALY' } } : {}),
       ...(query.status ? { status: query.status } : {}),
       ...(query.type ? { type: query.type } : {}),
       ...(query.severity ? { severity: query.severity } : {}),
@@ -518,16 +562,17 @@ export class AlertService {
     };
   }
 
-  async getStats(storeId: number) {
+  async getStats(storeId: number, role?: Role) {
+    const priceTypeFilter = role === 'WAREHOUSE_STAFF' ? { type: { not: 'PRICE_ANOMALY' as const } } : {};
     const [criticalCount, warningCount, infoCount, openCount, acknowledgedCount, resolvedCount, totalCount] =
       await Promise.all([
-        this.prisma.alert.count({ where: { storeId, status: { in: ['OPEN', 'ACKNOWLEDGED'] }, severity: 'CRITICAL' } }),
-        this.prisma.alert.count({ where: { storeId, status: { in: ['OPEN', 'ACKNOWLEDGED'] }, severity: 'WARNING' } }),
-        this.prisma.alert.count({ where: { storeId, status: { in: ['OPEN', 'ACKNOWLEDGED'] }, severity: 'INFO' } }),
-        this.prisma.alert.count({ where: { storeId, status: 'OPEN' } }),
-        this.prisma.alert.count({ where: { storeId, status: 'ACKNOWLEDGED' } }),
-        this.prisma.alert.count({ where: { storeId, status: 'RESOLVED' } }),
-        this.prisma.alert.count({ where: { storeId } }),
+        this.prisma.alert.count({ where: { storeId, ...priceTypeFilter, status: { in: ['OPEN', 'ACKNOWLEDGED'] }, severity: 'CRITICAL' } }),
+        this.prisma.alert.count({ where: { storeId, ...priceTypeFilter, status: { in: ['OPEN', 'ACKNOWLEDGED'] }, severity: 'WARNING' } }),
+        this.prisma.alert.count({ where: { storeId, ...priceTypeFilter, status: { in: ['OPEN', 'ACKNOWLEDGED'] }, severity: 'INFO' } }),
+        this.prisma.alert.count({ where: { storeId, ...priceTypeFilter, status: 'OPEN' } }),
+        this.prisma.alert.count({ where: { storeId, ...priceTypeFilter, status: 'ACKNOWLEDGED' } }),
+        this.prisma.alert.count({ where: { storeId, ...priceTypeFilter, status: 'RESOLVED' } }),
+        this.prisma.alert.count({ where: { storeId, ...priceTypeFilter } }),
       ]);
 
     return {
@@ -559,6 +604,9 @@ export class AlertService {
 
       if (!alert) {
         throw new NotFoundError('Không tìm thấy cảnh báo');
+      }
+      if (alert.type === 'PRICE_ANOMALY' && options.actorRole !== 'SHOP_OWNER') {
+        throw new ForbiddenError('Chỉ chủ shop được xử lý cảnh báo giá bán bất thường');
       }
 
       if (alert.status === 'RESOLVED') {
