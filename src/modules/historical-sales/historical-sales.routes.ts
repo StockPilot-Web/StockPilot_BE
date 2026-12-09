@@ -32,10 +32,10 @@ historicalSalesRouter.post(
   controller.commit
 );
 
-// List historical sales
+// List historical sales (owner-only: contains revenue & sales history)
 historicalSalesRouter.get(
   '/',
-  requireRole('SHOP_OWNER', 'WAREHOUSE_STAFF'),
+  requireRole('SHOP_OWNER'),
   validate({ query: historicalSalesListQuerySchema }),
   controller.list
 );
