@@ -252,10 +252,14 @@ export class AlertService {
 
     if (isDeadStock) {
       const sev: AlertSeverity = deadStockSeverity === 'CRITICAL' ? 'CRITICAL' : 'WARNING';
+      const deadStockRiskScore = Math.max(
+        overstockScore,
+        calculateSlowMovingRiskScore(daysSinceLastSale, slowMovingDays, deadStockDays)
+      );
       overstockTrigger = {
         type: 'DEAD_STOCK',
         severity: sev,
-        riskScore: overstockScore,
+        riskScore: deadStockRiskScore,
         title: `Hàng tồn kho ứ đọng: ${sku}`,
         message: `Sản phẩm ${sku} không có giao dịch bán hàng trong ${daysSinceLastSale ?? 90} ngày qua. Cần xem xét giảm giá xả hàng.`,
         reasonJson: { ...analysisEvidence, daysSinceLastSale, deadStockSeverity },
