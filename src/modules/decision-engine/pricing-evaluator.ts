@@ -209,9 +209,10 @@ export class PricingEvaluator {
           value: daysSinceLastSale,
         });
       } else {
+        const coverText = daysOfCover !== null ? `Độ phủ: ${daysOfCover} ngày` : 'Chưa có lượt bán gần đây';
         factors.push({
           code: 'OVERSTOCK_RISK',
-          label: `Tồn kho dư thừa cao (Điểm rủi ro: ${overstockScore}, Độ phủ: ${daysOfCover ?? 'N/A'} ngày)`,
+          label: `Tồn kho dư thừa cao (Điểm rủi ro: ${overstockScore}, ${coverText})`,
           impact: 'GIẢM_10%',
           value: { overstockScore, daysOfCover },
         });
