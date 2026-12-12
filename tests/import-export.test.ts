@@ -151,6 +151,55 @@ describe('ImportExportService - Production-Grade Bulk Data Processing', () => {
       expect(result.invalidRows).toBe(1);
       expect(result.issues[0].message).toContain('requires an existing SKU');
     });
+
+    it('Assigns sequential SP1, SP2... on empty store, fills missing gaps (SP4, SP5), and continues at SP11 after SP10', async () => {
+      (prisma as any).importJob.create.mockResolvedValue({ id: 'job_sp_seq', status: 'PREVIEWED' });
+      (prisma as any).importJobItem.createMany.mockResolvedValue({ count: 4 });
+
+      // Case 1: Empty store -> SP1, SP2, SP3
+      (prisma.stockItem.findMany as jest.Mock).mockResolvedValueOnce([]);
+      (prisma.product.findMany as jest.Mock).mockResolvedValueOnce([]);
+      const emptyRes = await service.previewImport(1, 100, {
+        mode: 'CREATE_ONLY',
+        items: [
+          { categoryName: 'Đồ uống', categoryCode: 'DU', productName: 'Trà xanh', productCode: 'KV01', sku: 'KV01', costPrice: 6000, sellingPrice: 10000, initialQuantity: 5, minStockLevel: 2, maxStockLevel: 100 },
+          { categoryName: 'Đồ uống', categoryCode: 'DU', productName: 'Nước suối', productCode: '', sku: '', costPrice: 3000, sellingPrice: 6000, initialQuantity: 10, minStockLevel: 2, maxStockLevel: 100 },
+          { categoryName: 'Đồ uống', categoryCode: 'DU', productName: 'Sữa tươi', productCode: 'KV03', sku: 'KV03', costPrice: 7000, sellingPrice: 12000, initialQuantity: 8, minStockLevel: 2, maxStockLevel: 100 },
+        ],
+      });
+      expect(emptyRes.validRows).toBe(3);
+      expect(emptyRes.previewItems.map((i) => i.sku)).toEqual(['SP1', 'SP2', 'SP3']);
+      expect(emptyRes.previewItems.map((i) => i.productCode)).toEqual(['SP1', 'SP2', 'SP3']);
+
+      // Case 2: Store has SP1..SP10 EXCEPT SP4 and SP5 are empty -> fills SP4, SP5 first, then SP11, SP12
+      const existing1To10Minus4And5 = [1, 2, 3, 6, 7, 8, 9, 10].map((n) => ({
+        id: n,
+        sku: `SP${n}`,
+        name: `Sản phẩm cũ ${n}`,
+        isActive: true,
+        product: { code: `SP${n}`, name: `Sản phẩm cũ ${n}` },
+      }));
+      (prisma.stockItem.findMany as jest.Mock).mockResolvedValueOnce(existing1To10Minus4And5);
+      (prisma.product.findMany as jest.Mock).mockResolvedValueOnce(
+        existing1To10Minus4And5.map((x) => ({ code: x.sku, name: x.name }))
+      );
+
+      const gapRes = await service.previewImport(1, 100, {
+        mode: 'CREATE_ONLY',
+        items: [
+          // Even when the imported Excel file numbered rows starting from SP1..SP4, new products fill SP4, SP5, SP11, SP12!
+          { categoryName: 'Bánh kẹo', categoryCode: 'BK', productName: 'Bánh Oreo Mới', productCode: 'SP1', sku: 'SP1', costPrice: 10000, sellingPrice: 15000, initialQuantity: 12, minStockLevel: 3, maxStockLevel: 100 },
+          { categoryName: 'Bánh kẹo', categoryCode: 'BK', productName: 'Kẹo Dẻo Mới', productCode: 'SP2', sku: 'SP2', costPrice: 8000, sellingPrice: 13000, initialQuantity: 20, minStockLevel: 3, maxStockLevel: 100 },
+          { categoryName: 'Bánh kẹo', categoryCode: 'BK', productName: 'Snack Khoai Tây', productCode: 'SP3', sku: 'SP3', costPrice: 5000, sellingPrice: 9000, initialQuantity: 15, minStockLevel: 3, maxStockLevel: 100 },
+          { categoryName: 'Bánh kẹo', categoryCode: 'BK', productName: 'Socola Hạnh Nhân', productCode: 'SP4', sku: 'SP4', costPrice: 20000, sellingPrice: 32000, initialQuantity: 6, minStockLevel: 2, maxStockLevel: 100 },
+        ],
+      });
+
+      expect(gapRes.validRows).toBe(4);
+      expect(gapRes.invalidRows).toBe(0);
+      expect(gapRes.previewItems.map((i) => i.sku)).toEqual(['SP4', 'SP5', 'SP11', 'SP12']);
+      expect(gapRes.previewItems.map((i) => i.productCode)).toEqual(['SP4', 'SP5', 'SP11', 'SP12']);
+    });
   });
 
   describe('Step 2: Batch Commit Execution via Job ID', () => {

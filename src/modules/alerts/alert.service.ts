@@ -524,11 +524,27 @@ export class AlertService {
     },
     role?: Role
   ) {
+    const hidePriceAnomaly = role !== undefined && !canViewFinancials(role);
+    if (hidePriceAnomaly && query.type === 'PRICE_ANOMALY') {
+      return {
+        items: [],
+        pagination: {
+          page: query.page,
+          limit: query.limit,
+          total: 0,
+          totalPages: 0,
+        },
+      };
+    }
+
     const where: Prisma.AlertWhereInput = {
       storeId,
-      ...(role === 'WAREHOUSE_STAFF' ? { type: { not: 'PRICE_ANOMALY' } } : {}),
       ...(query.status ? { status: query.status } : {}),
-      ...(query.type ? { type: query.type } : {}),
+      ...(query.type
+        ? { type: query.type }
+        : hidePriceAnomaly
+        ? { type: { not: 'PRICE_ANOMALY' } }
+        : {}),
       ...(query.severity ? { severity: query.severity } : {}),
       ...(query.stockItemId ? { stockItemId: query.stockItemId } : {}),
     };
@@ -567,7 +583,8 @@ export class AlertService {
   }
 
   async getStats(storeId: number, role?: Role) {
-    const priceTypeFilter = role === 'WAREHOUSE_STAFF' ? { type: { not: 'PRICE_ANOMALY' as const } } : {};
+    const priceTypeFilter =
+      role !== undefined && !canViewFinancials(role) ? { type: { not: 'PRICE_ANOMALY' as const } } : {};
     const [criticalCount, warningCount, infoCount, openCount, acknowledgedCount, resolvedCount, totalCount] =
       await Promise.all([
         this.prisma.alert.count({ where: { storeId, ...priceTypeFilter, status: { in: ['OPEN', 'ACKNOWLEDGED'] }, severity: 'CRITICAL' } }),

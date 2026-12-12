@@ -13,8 +13,8 @@ export const importItemSchema = z.object({
   categoryName: z.string().min(1, 'Tên danh mục không được để trống'),
   categoryCode: z.string().min(1, 'Mã danh mục không được để trống'),
   productName: z.string().min(1, 'Tên sản phẩm không được để trống'),
-  productCode: z.string().min(1, 'Mã sản phẩm không được để trống'),
-  sku: z.string().min(1, 'Mã SP không được để trống'),
+  productCode: z.string().optional().default(''),
+  sku: z.string().optional().default(''),
   barcode: z.string().optional(),
   // Optional: a missing price keeps an existing SKU's current price (never overwritten with 0).
   costPrice: z.coerce.number().min(0, 'Giá vốn phải lớn hơn hoặc bằng 0').optional(),

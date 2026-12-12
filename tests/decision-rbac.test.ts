@@ -293,14 +293,45 @@ describe('Decision Engine role projection and store isolation (D9)', () => {
       expect(prisma.alert.findFirst).toHaveBeenCalledWith({ where: { id: 5, storeId: 2 } });
     });
 
-    it('does not read cost price for the staff alert list', async () => {
+    it('does not read cost price for the staff alert list and excludes PRICE_ANOMALY', async () => {
       await request(app).get('/api/v1/alerts').set(auth(staffToken));
 
       expect(prisma.alert.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
+          where: expect.objectContaining({
+            storeId: 1,
+            type: { not: 'PRICE_ANOMALY' },
+          }),
           include: { stockItem: { select: expect.objectContaining({ costPrice: false }) } },
         })
       );
+    });
+
+    it('blocks WAREHOUSE_STAFF from bypassing PRICE_ANOMALY filter via ?type=PRICE_ANOMALY', async () => {
+      (prisma.alert.findMany as jest.Mock).mockClear();
+      (prisma.alert.count as jest.Mock).mockClear();
+
+      const staffRes = await request(app).get('/api/v1/alerts?type=PRICE_ANOMALY').set(auth(staffToken));
+      expect(staffRes.status).toBe(200);
+      expect(staffRes.body.data).toEqual([]);
+      expect(staffRes.body.pagination.total).toBe(0);
+      expect(prisma.alert.findMany).not.toHaveBeenCalled();
+
+      // SHOP_OWNER can still explicitly filter PRICE_ANOMALY alerts
+      (prisma.alert.count as jest.Mock).mockResolvedValueOnce(1);
+      (prisma.alert.findMany as jest.Mock).mockResolvedValueOnce([
+        { ...openAlert, type: 'PRICE_ANOMALY', message: 'Giá bán cao hơn giá nhập 8.500 đ' },
+      ]);
+      const ownerRes = await request(app).get('/api/v1/alerts?type=PRICE_ANOMALY').set(auth(ownerToken));
+      expect(ownerRes.status).toBe(200);
+      expect(ownerRes.body.data).toHaveLength(1);
+      expect(ownerRes.body.data[0].type).toBe('PRICE_ANOMALY');
+    });
+
+    it('forbids WAREHOUSE_STAFF from acknowledging a PRICE_ANOMALY alert', async () => {
+      (prisma.alert.findFirst as jest.Mock).mockResolvedValueOnce({ ...openAlert, type: 'PRICE_ANOMALY' });
+      const res = await request(app).post('/api/v1/alerts/5/acknowledge').set(auth(staffToken)).send({});
+      expect(res.status).toBe(403);
     });
   });
 
