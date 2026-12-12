@@ -489,4 +489,50 @@ describe('ImportExportService - Production-Grade Bulk Data Processing', () => {
       expect(ownerCsv).toContain('50000');
     });
   });
+
+  describe('Price & Cost Cap (1,000,000,000 đ)', () => {
+    it('Flags rows with costPrice or sellingPrice > 1,000,000,000 as ERROR in previewImport', async () => {
+      (prisma.stockItem.findMany as jest.Mock).mockResolvedValue([]);
+      (prisma as any).importJob.create.mockResolvedValue({ id: 'job_price_cap', status: 'PREVIEWED' });
+      (prisma as any).importJobItem.createMany.mockResolvedValue({ count: 2 });
+
+      const result = await service.previewImport(1, 100, {
+        items: [
+          {
+            categoryName: 'Đồ uống',
+            categoryCode: 'DO-UONG',
+            productName: 'Nước suối (lệch cột mã vạch sang giá vốn)',
+            productCode: 'SP901',
+            sku: 'SP901',
+            costPrice: 8934563000011,
+            sellingPrice: 12000,
+            initialQuantity: 10,
+            minStockLevel: 0,
+            maxStockLevel: 1000,
+          },
+          {
+            categoryName: 'Đồ uống',
+            categoryCode: 'DO-UONG',
+            productName: 'Nước ngọt (lệch cột mã vạch sang giá bán)',
+            productCode: 'SP902',
+            sku: 'SP902',
+            costPrice: 10000,
+            sellingPrice: 8934563000012,
+            initialQuantity: 10,
+            minStockLevel: 0,
+            maxStockLevel: 1000,
+          },
+        ],
+      });
+
+      expect(result.invalidRows).toBe(2);
+      expect(result.validRows).toBe(0);
+      expect(result.issues).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ row: 1, field: 'costPrice', severity: 'ERROR' }),
+          expect.objectContaining({ row: 2, field: 'sellingPrice', severity: 'ERROR' }),
+        ])
+      );
+    });
+  });
 });
