@@ -95,12 +95,13 @@ export class NotificationService {
         }
       }
 
-      // 3. Đồng bộ hóa đơn bán lẻ gần đây (Orders)
+      // 3. Đồng bộ hóa đơn bán lẻ gần đây (Orders — chỉ đồng bộ đơn đã xác nhận/hoàn tất, bỏ qua DRAFT chưa thanh toán và CANCELED)
       // Nhân viên kho chỉ nhận thông báo đơn trong ca trực hôm nay (giờ VN) hoặc đơn do chính mình tạo.
       const startOfToday = getVietnamStartOfToday();
       const recentOrders = await this.prisma.order.findMany({
         where: {
           storeId,
+          status: { in: ['CONFIRMED', 'FULFILLED'] },
           ...(includePricing
             ? {}
             : {

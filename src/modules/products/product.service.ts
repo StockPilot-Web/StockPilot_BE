@@ -379,6 +379,7 @@ export class ProductService {
       const stockItemIds = existingProduct.stockItems.map((item) => item.id);
 
       if (
+        input.name !== undefined ||
         newSellingPrice !== undefined ||
         newCostPrice !== undefined ||
         normalizedSku !== undefined ||
@@ -386,6 +387,7 @@ export class ProductService {
         newMinStock !== undefined
       ) {
         const primaryItem = existingProduct.stockItems[0];
+        const trimmedName = input.name !== undefined ? input.name.trim() : undefined;
         await tx.stockItem.updateMany({
           where: { productId: id, storeId },
           data: {
@@ -397,6 +399,21 @@ export class ProductService {
               : {}),
           },
         });
+        if (trimmedName !== undefined && existingProduct.stockItems.length > 0) {
+          // Keep StockItem.name synchronized with Product.name for single-variant products or matching-name variants
+          // so receipts, AI assistant, decision engine, alerts, and CSV exports show the updated product name.
+          if (existingProduct.stockItems.length === 1) {
+            await tx.stockItem.update({
+              where: { id: primaryItem.id },
+              data: { name: trimmedName },
+            });
+          } else {
+            await tx.stockItem.updateMany({
+              where: { productId: id, storeId, name: existingProduct.name },
+              data: { name: trimmedName },
+            });
+          }
+        }
         if (primaryItem && (normalizedSku !== undefined || normalizedBarcode !== undefined)) {
           await tx.stockItem.update({
             where: { id: primaryItem.id },

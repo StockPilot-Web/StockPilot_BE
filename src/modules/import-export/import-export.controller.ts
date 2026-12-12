@@ -102,7 +102,7 @@ export class ImportExportController {
   async exportAlerts(req: Request, res: Response, next: NextFunction) {
     try {
       const storeId = req.user!.storeId!;
-      const csv = await service.exportAlertsCsv(storeId);
+      const csv = await service.exportAlertsCsv(storeId, req.user?.role);
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
       res.setHeader('Content-Disposition', 'attachment; filename="smart_alerts.csv"');
       return res.status(200).send(csv);

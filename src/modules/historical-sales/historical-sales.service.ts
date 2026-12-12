@@ -6,6 +6,7 @@ import { HistoricalSaleRowInput } from './historical-sales.schema';
 import { AuditLogService } from '../../common/services/audit-log.service';
 import { BusinessSyncService } from '../../common/services/business-sync.service';
 import { logger } from '../../common/logger';
+import { loadImportSkuAliases } from '../import-export/sku-alias';
 
 export class HistoricalSalesService {
   constructor(private readonly prisma: PrismaClient = defaultPrisma) {}
@@ -28,8 +29,13 @@ export class HistoricalSalesService {
   }
 
   async previewHistoricalSales(storeId: number, userId: number, rows: HistoricalSaleRowInput[]) {
-    // 1. Fetch existing StockItems for this store to map SKU -> stockItemId
-    const skus = Array.from(new Set(rows.map((r) => r.sku.trim())));
+    // 1. Fetch existing StockItems for this store to map SKU -> stockItemId (including external-SKU -> SP<n> aliases)
+    const rawSkus = Array.from(new Set(rows.map((r) => r.sku.trim())));
+    const skuAliases = await loadImportSkuAliases(this.prisma, storeId);
+    const aliasedSkus = rawSkus
+      .map((s) => skuAliases[s.toUpperCase()])
+      .filter((s): s is string => Boolean(s));
+    const skus = Array.from(new Set([...rawSkus, ...aliasedSkus]));
     const [existingStockItems, firstNativeFulfilledSale] = await Promise.all([
       this.prisma.stockItem.findMany({
         where: {
@@ -56,6 +62,12 @@ export class HistoricalSalesService {
     const skuMap = new Map<string, { id: number; name: string }>();
     for (const item of existingStockItems) {
       skuMap.set(item.sku.toLowerCase(), { id: item.id, name: item.name });
+    }
+    for (const [extUpper, canonicalUpper] of Object.entries(skuAliases)) {
+      const target = skuMap.get(canonicalUpper.toLowerCase());
+      if (target && !skuMap.has(extUpper.toLowerCase())) {
+        skuMap.set(extUpper.toLowerCase(), target);
+      }
     }
 
     // 2. Compute hashes and check existing records in database to detect duplicates
@@ -264,12 +276,23 @@ export class HistoricalSalesService {
         );
       }
 
-      const currentSkus = Array.from(new Set(itemsToInsert.map((item) => item.sku.trim())));
+      const rawCurrentSkus = Array.from(new Set(itemsToInsert.map((item) => item.sku.trim())));
+      const skuAliases = await loadImportSkuAliases(this.prisma, storeId);
+      const aliasedCurrentSkus = rawCurrentSkus
+        .map((s) => skuAliases[s.toUpperCase()])
+        .filter((s): s is string => Boolean(s));
+      const currentSkus = Array.from(new Set([...rawCurrentSkus, ...aliasedCurrentSkus]));
       const currentStockItems = (await tx.stockItem.findMany({
         where: { storeId, sku: { in: currentSkus } },
         select: { id: true, sku: true },
       })) ?? [];
       const currentSkuMap = new Map(currentStockItems.map((item) => [item.sku.trim().toLowerCase(), item.id]));
+      for (const [extUpper, canonicalUpper] of Object.entries(skuAliases)) {
+        const id = currentSkuMap.get(canonicalUpper.toLowerCase());
+        if (id !== undefined && !currentSkuMap.has(extUpper.toLowerCase())) {
+          currentSkuMap.set(extUpper.toLowerCase(), id);
+        }
+      }
 
       const recordsData = itemsToInsert.map((item) => {
         const data = item.resultJson as {
@@ -395,12 +418,17 @@ export class HistoricalSalesService {
     }
 
     // MySQL collation (utf8mb4_unicode_ci) matches case-insensitively; the JS map below re-checks.
+    const skuAliases = await loadImportSkuAliases(this.prisma, storeId);
+    const unmatchedRawSkus = Array.from(new Set(unmatched.map((row) => row.externalSku.trim())));
+    const unmatchedAliasedSkus = unmatchedRawSkus
+      .map((s) => skuAliases[s.toUpperCase()])
+      .filter((s): s is string => Boolean(s));
     const stockItems = await this.prisma.stockItem.findMany({
       where: {
         storeId,
         ...(stockItemIds.length > 0
           ? { id: { in: Array.from(new Set(stockItemIds)) } }
-          : { sku: { in: Array.from(new Set(unmatched.map((row) => row.externalSku.trim()))) } }),
+          : { sku: { in: Array.from(new Set([...unmatchedRawSkus, ...unmatchedAliasedSkus])) } }),
       },
       select: { id: true, sku: true },
     });
@@ -410,6 +438,12 @@ export class HistoricalSalesService {
     }
 
     const stockItemBySku = new Map(stockItems.map((item) => [item.sku.trim().toLowerCase(), item.id]));
+    for (const [extUpper, canonicalUpper] of Object.entries(skuAliases)) {
+      const id = stockItemBySku.get(canonicalUpper.toLowerCase());
+      if (id !== undefined && !stockItemBySku.has(extUpper.toLowerCase())) {
+        stockItemBySku.set(extUpper.toLowerCase(), id);
+      }
+    }
     const rowsByStockItem = new Map<number, Array<{ id: number; soldAt: Date }>>();
 
     for (const row of unmatched) {

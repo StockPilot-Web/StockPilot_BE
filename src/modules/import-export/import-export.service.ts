@@ -18,6 +18,7 @@ import { BusinessSyncService } from '../../common/services/business-sync.service
 import { PricingService } from '../pricing/pricing.service';
 import { validPendingRecommendationWhere } from '../pricing/pending-recommendation';
 import { HistoricalSalesService } from '../historical-sales/historical-sales.service';
+import { loadImportSkuAliases, saveImportSkuAliases } from './sku-alias';
 
 export interface ImportIssue {
   row: number;
@@ -101,7 +102,7 @@ export class ImportExportService {
 
     const seenSkusInPayload = new Set<string>();
     const seenBarcodesInPayload = new Set<string>();
-    const [rawStoreStockItems, rawStoreProducts] = await Promise.all([
+    const [rawStoreStockItems, rawStoreProducts, skuAliases] = await Promise.all([
       this.prisma.stockItem.findMany({
         where: { storeId },
         select: {
@@ -119,6 +120,7 @@ export class ImportExportService {
             select: { code: true, name: true },
           })
         : Promise.resolve([]),
+      loadImportSkuAliases(this.prisma, storeId),
     ]);
     const allStoreStockItems = rawStoreStockItems || [];
     const allStoreProducts = rawStoreProducts || [];
@@ -276,7 +278,11 @@ export class ImportExportService {
       const rawIsSpCode = Boolean(rawSku && isSpCodeFormat(rawSku));
       const matchedByExactSku = rawSkuUpper ? existingByExactSku.get(rawSkuUpper) : undefined;
       const matchedByCanonicalSp = rawIsSpCode ? existingByCanonicalSku.get(canonicalizeSpCode(rawSkuUpper)) : undefined;
-      const matchedBySku = matchedByExactSku ?? matchedByCanonicalSp;
+      const aliasedSp = rawSkuUpper ? skuAliases[rawSkuUpper] : undefined;
+      const matchedByAlias = aliasedSp
+        ? (existingByExactSku.get(aliasedSp) ?? existingByCanonicalSku.get(aliasedSp))
+        : undefined;
+      const matchedBySku = matchedByExactSku ?? matchedByCanonicalSp ?? matchedByAlias;
       const matchedByBarcode = rawBarcode ? existingByBarcode.get(rawBarcode) : undefined;
 
       // Determine whether this row updates/matches an existing DB item or adds a new item
@@ -510,6 +516,11 @@ export class ImportExportService {
       productCode: entry.item.productCode.trim(),
       categoryCode: entry.item.categoryCode.trim(),
       ...(entry.autoAssignedSp ? { autoAssignedSp: true } : {}),
+      ...(entry.autoAssignedSp &&
+      entry.originalSku &&
+      entry.originalSku.trim().toUpperCase() !== entry.item.sku.trim().toUpperCase()
+        ? { originalSku: entry.originalSku.trim() }
+        : {}),
     }));
 
     // 4. Compute canonical SHA-256 payload hash
@@ -737,6 +748,7 @@ export class ImportExportService {
       let updatedSkus = 0;
       let skippedSkus = 0;
       let failedRowsCount = 0;
+      const committedSkuAliases: Array<{ externalSku: string; canonicalSku: string }> = [];
 
       for (let i = 0; i < itemsToProcess.length; i += chunkSize) {
         const chunk = itemsToProcess.slice(i, i + chunkSize);
@@ -914,6 +926,12 @@ export class ImportExportService {
                   });
                   stockItemId = created.id;
                   createdSkus++;
+                  if ((item as any).originalSku) {
+                    committedSkuAliases.push({
+                      externalSku: String((item as any).originalSku),
+                      canonicalSku: targetSku,
+                    });
+                  }
                 }
               }
 
@@ -1063,6 +1081,10 @@ export class ImportExportService {
           },
         });
       });
+
+      // Save external SKU -> SP<n> aliases before relinking historical sales so KiotViet/Sapo
+      // sales history or stock-take files using the original SKU match SP<n> automatically.
+      await saveImportSkuAliases(this.prisma, storeId, committedSkuAliases);
 
       // Post-commit: imported prices, thresholds, and stock levels change the Decision Engine inputs.
       // Fire-and-forget and isolated: the import has committed, so a trigger failure must not fail it.
@@ -1397,9 +1419,12 @@ export class ImportExportService {
   /**
    * Export Alerts as CSV
    */
-  async exportAlertsCsv(storeId: number): Promise<string> {
+  async exportAlertsCsv(storeId: number, role?: string): Promise<string> {
     const alerts = await this.prisma.alert.findMany({
-      where: { storeId },
+      where: {
+        storeId,
+        ...(role === 'WAREHOUSE_STAFF' ? { type: { not: 'PRICE_ANOMALY' } } : {}),
+      },
       include: { stockItem: true },
       orderBy: [{ severity: 'desc' }, { openedAt: 'desc' }],
     });
