@@ -38,6 +38,7 @@ export const importPreviewSchema = z.object({
   items: z.array(importItemSchema).min(1, 'Danh sách import phải có ít nhất 1 dòng'),
   mode: importModeSchema.optional().default('CREATE_ONLY'),
   warehouseId: z.coerce.number().int().positive().optional(),
+  autoAssignSpCodes: z.boolean().optional().default(false),
 }).superRefine((input, ctx) => {
   input.items.forEach((item, index) => {
     if (input.mode === 'UPSERT_METADATA') {

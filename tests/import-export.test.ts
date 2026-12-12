@@ -156,11 +156,12 @@ describe('ImportExportService - Production-Grade Bulk Data Processing', () => {
       (prisma as any).importJob.create.mockResolvedValue({ id: 'job_sp_seq', status: 'PREVIEWED' });
       (prisma as any).importJobItem.createMany.mockResolvedValue({ count: 4 });
 
-      // Case 1: Empty store -> SP1, SP2, SP3
+      // Case 1: Web UI upload with autoAssignSpCodes -> empty store gets SP1, SP2, SP3 even for KiotViet / blank codes
       (prisma.stockItem.findMany as jest.Mock).mockResolvedValueOnce([]);
       (prisma.product.findMany as jest.Mock).mockResolvedValueOnce([]);
       const emptyRes = await service.previewImport(1, 100, {
         mode: 'CREATE_ONLY',
+        autoAssignSpCodes: true,
         items: [
           { categoryName: 'Đồ uống', categoryCode: 'DU', productName: 'Trà xanh', productCode: 'KV01', sku: 'KV01', costPrice: 6000, sellingPrice: 10000, initialQuantity: 5, minStockLevel: 2, maxStockLevel: 100 },
           { categoryName: 'Đồ uống', categoryCode: 'DU', productName: 'Nước suối', productCode: '', sku: '', costPrice: 3000, sellingPrice: 6000, initialQuantity: 10, minStockLevel: 2, maxStockLevel: 100 },
@@ -199,6 +200,22 @@ describe('ImportExportService - Production-Grade Bulk Data Processing', () => {
       expect(gapRes.invalidRows).toBe(0);
       expect(gapRes.previewItems.map((i) => i.sku)).toEqual(['SP4', 'SP5', 'SP11', 'SP12']);
       expect(gapRes.previewItems.map((i) => i.productCode)).toEqual(['SP4', 'SP5', 'SP11', 'SP12']);
+
+      // Case 3: Direct API caller passing an explicit custom SKU without autoAssignSpCodes preserves custom SKU & productCode
+      (prisma.stockItem.findMany as jest.Mock).mockResolvedValueOnce(existing1To10Minus4And5);
+      (prisma.product.findMany as jest.Mock).mockResolvedValueOnce([]);
+      const customSkuRes = await service.previewImport(1, 100, {
+        mode: 'CREATE_ONLY',
+        items: [
+          { categoryName: 'Import Cat', categoryCode: 'CAT_IMP', productName: 'Import Prod', productCode: 'PROD_IMP_999', sku: 'SKU_IMPORT_JOB_999', costPrice: 30000, sellingPrice: 60000, initialQuantity: 8, minStockLevel: 2, maxStockLevel: 50 },
+          { categoryName: 'Import Cat', categoryCode: 'CAT_IMP', productName: 'Blank SKU Prod', productCode: '', sku: '', costPrice: 10000, sellingPrice: 20000, initialQuantity: 3, minStockLevel: 1, maxStockLevel: 20 },
+        ],
+      });
+      expect(customSkuRes.previewItems[0].sku).toBe('SKU_IMPORT_JOB_999');
+      expect(customSkuRes.previewItems[0].productCode).toBe('PROD_IMP_999');
+      expect(customSkuRes.previewItems[0].autoAssignedSp).toBe(false);
+      expect(customSkuRes.previewItems[1].sku).toBe('SP4');
+      expect(customSkuRes.previewItems[1].autoAssignedSp).toBe(true);
     });
   });
 

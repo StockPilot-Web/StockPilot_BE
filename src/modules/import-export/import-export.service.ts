@@ -62,10 +62,16 @@ export function sanitizeCsvCell(value: unknown): string {
   return safe;
 }
 
+const SP_CODE_PATTERN = /^SP0*([1-9][0-9]*)$/i;
+
 function canonicalizeSpCode(raw: string): string {
   const trimmed = raw.trim().toUpperCase();
-  const match = trimmed.match(/^SP0*([1-9][0-9]*)$/);
+  const match = trimmed.match(SP_CODE_PATTERN);
   return match ? `SP${match[1]}` : trimmed;
+}
+
+function isSpCodeFormat(raw: string): boolean {
+  return SP_CODE_PATTERN.test(raw.trim());
 }
 
 export class ImportExportService {
@@ -266,12 +272,13 @@ export class ImportExportService {
         categoryMetadata.set(normalizedCategoryCode, item.categoryName.trim());
       }
 
-      const matchedBySku = rawSkuUpper
-        ? existingByExactSku.get(rawSkuUpper) ?? existingByCanonicalSku.get(canonicalizeSpCode(rawSkuUpper))
-        : undefined;
+      const rawIsSpCode = Boolean(rawSku && isSpCodeFormat(rawSku));
+      const matchedByExactSku = rawSkuUpper ? existingByExactSku.get(rawSkuUpper) : undefined;
+      const matchedByCanonicalSp = rawIsSpCode ? existingByCanonicalSku.get(canonicalizeSpCode(rawSkuUpper)) : undefined;
+      const matchedBySku = matchedByExactSku ?? matchedByCanonicalSp;
       const matchedByBarcode = rawBarcode ? existingByBarcode.get(rawBarcode) : undefined;
 
-      // Determine whether this row updates/matches an existing DB item or adds a new SP<n> item
+      // Determine whether this row updates/matches an existing DB item or adds a new item
       let isExisting = false;
       let matchedStockItem: (typeof allStoreStockItems)[number] | undefined;
 
@@ -283,9 +290,10 @@ export class ImportExportService {
         isExisting = Boolean(matchedStockItem);
       } else {
         // CREATE_ONLY:
-        // Only treat as already existing in DB if barcode already exists OR the exact SKU matches the same product name
-        // (or a unit-test mock without product name). If the uploaded file numbered new products SP1, SP2... or KV01...,
-        // while SP1 in DB is a different product, treat it as a NEW product and assign the next available SP<n>!
+        // - For explicit custom (non-SP) SKUs without autoAssignSpCodes, matching an existing SKU in DB means it already exists.
+        // - For SP<n> codes or Web auto-assign imports, only treat as existing if barcode matches OR same product name on that SP<n>;
+        //   if an uploaded file numbered new products SP1, SP2... while SP1 in DB is a different product, treat it as a NEW product
+        //   and assign the next free SP<n> slot (filling gaps first, then continuing after max).
         const incomingNameLower = item.productName.trim().toLowerCase();
         const sameProductOnMatchedSku =
           matchedBySku &&
@@ -296,7 +304,7 @@ export class ImportExportService {
         if (matchedByBarcode) {
           matchedStockItem = matchedByBarcode;
           isExisting = true;
-        } else if (sameProductOnMatchedSku) {
+        } else if (matchedBySku && (!parsedInput.autoAssignSpCodes && !rawIsSpCode ? true : sameProductOnMatchedSku)) {
           matchedStockItem = matchedBySku;
           isExisting = true;
         } else {
@@ -346,10 +354,25 @@ export class ImportExportService {
           ? rawProductCode
           : matchedStockItem.product?.code || matchedStockItem.sku;
       } else if (!isStockMode && !hasError) {
-        const assignedSp = allocateNextSpCode();
-        finalSku = assignedSp;
-        finalProductCode = assignedSp;
-        autoAssignedSp = true;
+        const canonicalRawSp = rawIsSpCode ? canonicalizeSpCode(rawSkuUpper) : '';
+        const shouldAutoAssignSp =
+          Boolean(parsedInput.autoAssignSpCodes) ||
+          !rawSku ||
+          (rawIsSpCode && (occupiedSpCodes.has(canonicalRawSp) || occupiedSpCodes.has(rawSkuUpper)));
+
+        if (shouldAutoAssignSp) {
+          const assignedSp = allocateNextSpCode();
+          finalSku = assignedSp;
+          finalProductCode = assignedSp;
+          autoAssignedSp = true;
+        } else {
+          const reservedCode = rawIsSpCode ? canonicalRawSp : rawSkuUpper;
+          occupiedSpCodes.add(reservedCode);
+          if (rawIsSpCode) {
+            finalSku = canonicalRawSp;
+            finalProductCode = rawProductCode && rawProductCodeUpper !== rawSkuUpper ? rawProductCode : canonicalRawSp;
+          }
+        }
       }
 
       const resolvedItem = {
