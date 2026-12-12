@@ -1,11 +1,19 @@
 import { z } from 'zod';
 
+export const MAX_PRODUCT_PRICE = 1_000_000_000;
+
 const stockItemInputSchema = z.object({
   sku: z.string().min(1, 'Mã SP không được để trống'),
   name: z.string().min(1, 'Tên biến thể không được để trống'),
   barcode: z.string().optional(),
-  costPrice: z.coerce.number().min(0, 'Giá vốn không được âm'),
-  sellingPrice: z.coerce.number().positive('Giá bán phải lớn hơn 0'),
+  costPrice: z.coerce
+    .number()
+    .min(0, 'Giá vốn không được âm')
+    .max(MAX_PRODUCT_PRICE, 'Giá vốn tối đa không vượt quá 1.000.000.000 đ'),
+  sellingPrice: z.coerce
+    .number()
+    .positive('Giá bán phải lớn hơn 0')
+    .max(MAX_PRODUCT_PRICE, 'Giá bán tối đa không vượt quá 1.000.000.000 đ'),
   minStockLevel: z.coerce.number().int().min(0).default(0),
   maxStockLevel: z.coerce.number().int().min(0).default(1000),
 }).superRefine((item, ctx) => {
@@ -67,9 +75,21 @@ export const updateProductSchema = z.object({
   description: z.string().optional().nullable(),
   imageUrl: z.string().optional().or(z.literal('')).nullable(),
   isActive: z.boolean().optional(),
-  salePrice: z.coerce.number().positive('Giá bán phải lớn hơn 0').optional(),
-  sellingPrice: z.coerce.number().positive('Giá bán phải lớn hơn 0').optional(),
-  costPrice: z.coerce.number().min(0).optional(),
+  salePrice: z.coerce
+    .number()
+    .positive('Giá bán phải lớn hơn 0')
+    .max(MAX_PRODUCT_PRICE, 'Giá bán tối đa không vượt quá 1.000.000.000 đ')
+    .optional(),
+  sellingPrice: z.coerce
+    .number()
+    .positive('Giá bán phải lớn hơn 0')
+    .max(MAX_PRODUCT_PRICE, 'Giá bán tối đa không vượt quá 1.000.000.000 đ')
+    .optional(),
+  costPrice: z.coerce
+    .number()
+    .min(0, 'Giá vốn không được âm')
+    .max(MAX_PRODUCT_PRICE, 'Giá vốn tối đa không vượt quá 1.000.000.000 đ')
+    .optional(),
   minStockLevel: z.coerce.number().int().min(0).optional(),
   alertThreshold: z.coerce.number().int().min(0).optional(),
 });
