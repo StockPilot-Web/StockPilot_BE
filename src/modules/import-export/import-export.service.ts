@@ -9,6 +9,7 @@ import {
   importCommitSchema,
   ImportMode,
 } from './import-export.schema';
+import { MAX_PRODUCT_PRICE } from '../products/product.schema';
 import { toDecimal } from '../../common/utils/decimal';
 import { StockLedgerService } from '../inventory/stock-ledger.service';
 import { ConflictError, NotFoundError, ValidationError } from '../../common/errors/app-error';
@@ -320,6 +321,30 @@ export class ImportExportService {
           field: 'sellingPrice',
           severity: 'ERROR',
           message: `Mã SP ${rawSku || `#${rowNumber}`} mới phải có giá bán lớn hơn 0`,
+        });
+        hasError = true;
+        invalidRowIndices.add(rowNumber);
+      }
+
+      // 2b. Cap costPrice and sellingPrice at MAX_PRODUCT_PRICE (1,000,000,000 đ) to prevent barcode paste / column-shift corruption
+      if (item.costPrice !== undefined && item.costPrice > MAX_PRODUCT_PRICE) {
+        issues.push({
+          row: rowNumber,
+          sku: rawSku,
+          field: 'costPrice',
+          severity: 'ERROR',
+          message: `Giá vốn (${item.costPrice.toLocaleString('vi-VN')} đ) vượt quá giới hạn tối đa 1.000.000.000 đ — kiểm tra lại nếu lệch cột mã vạch`,
+        });
+        hasError = true;
+        invalidRowIndices.add(rowNumber);
+      }
+      if (item.sellingPrice !== undefined && item.sellingPrice > MAX_PRODUCT_PRICE) {
+        issues.push({
+          row: rowNumber,
+          sku: rawSku,
+          field: 'sellingPrice',
+          severity: 'ERROR',
+          message: `Giá bán (${item.sellingPrice.toLocaleString('vi-VN')} đ) vượt quá giới hạn tối đa 1.000.000.000 đ — kiểm tra lại nếu lệch cột mã vạch`,
         });
         hasError = true;
         invalidRowIndices.add(rowNumber);
