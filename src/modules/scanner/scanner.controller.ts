@@ -6,7 +6,7 @@ import { scannerService } from './scanner.service';
 const EXPO_PROJECT_ID = process.env.EXPO_PROJECT_ID || 'd110abc6-8b30-4959-8df7-7528b7134272';
 const EXPO_CHANNEL_NAME = process.env.EXPO_CHANNEL_NAME || 'production';
 const EXPO_RUNTIME_VERSION = process.env.EXPO_RUNTIME_VERSION || '1.0.0';
-const FALLBACK_EXPO_GROUP_ID = '4c8aabf6-e12d-416b-84d9-333973265acf';
+const FALLBACK_EXPO_GROUP_ID = '4cd6e171-aa28-402b-af6f-0a48be3c4b47';
 const EXPO_CACHE_TTL_MS = 60_000;
 
 let cachedExpoUrl: { url: string; updateGroup: string; fetchedAt: number } | null = null;
