@@ -55,6 +55,7 @@ export class EngineConfigService {
       minimumMarginPct: Number(config.minimumMarginPct),
       maxMarkdownPct: Number(config.maxMarkdownPct),
       maxMarkupPct: Number(config.maxMarkupPct),
+      maxCostMarkupPct: Number(config.maxCostMarkupPct),
       lowRiskThreshold: config.lowRiskThreshold,
       highRiskThreshold: config.highRiskThreshold,
       criticalRiskThreshold: config.criticalRiskThreshold,
@@ -78,6 +79,7 @@ export class EngineConfigService {
       minimumMarginPct?: number;
       maxMarkdownPct?: number;
       maxMarkupPct?: number;
+      maxCostMarkupPct?: number;
       lowRiskThreshold?: number;
       highRiskThreshold?: number;
       criticalRiskThreshold?: number;
@@ -100,6 +102,7 @@ export class EngineConfigService {
         ...(data.minimumMarginPct !== undefined ? { minimumMarginPct: new Prisma.Decimal(data.minimumMarginPct) } : {}),
         ...(data.maxMarkdownPct !== undefined ? { maxMarkdownPct: new Prisma.Decimal(data.maxMarkdownPct) } : {}),
         ...(data.maxMarkupPct !== undefined ? { maxMarkupPct: new Prisma.Decimal(data.maxMarkupPct) } : {}),
+        ...(data.maxCostMarkupPct !== undefined ? { maxCostMarkupPct: new Prisma.Decimal(data.maxCostMarkupPct) } : {}),
         ...(data.lowRiskThreshold !== undefined ? { lowRiskThreshold: data.lowRiskThreshold } : {}),
         ...(data.highRiskThreshold !== undefined ? { highRiskThreshold: data.highRiskThreshold } : {}),
         ...(data.criticalRiskThreshold !== undefined ? { criticalRiskThreshold: data.criticalRiskThreshold } : {}),
@@ -116,6 +119,7 @@ export class EngineConfigService {
         minimumMarginPct: new Prisma.Decimal(data.minimumMarginPct ?? DEFAULT_ENGINE_CONFIG.minimumMarginPct),
         maxMarkdownPct: new Prisma.Decimal(data.maxMarkdownPct ?? DEFAULT_ENGINE_CONFIG.maxMarkdownPct),
         maxMarkupPct: new Prisma.Decimal(data.maxMarkupPct ?? DEFAULT_ENGINE_CONFIG.maxMarkupPct),
+        maxCostMarkupPct: new Prisma.Decimal(data.maxCostMarkupPct ?? DEFAULT_ENGINE_CONFIG.maxCostMarkupPct),
         lowRiskThreshold: data.lowRiskThreshold ?? DEFAULT_ENGINE_CONFIG.lowRiskThreshold,
         highRiskThreshold: data.highRiskThreshold ?? DEFAULT_ENGINE_CONFIG.highRiskThreshold,
         criticalRiskThreshold: data.criticalRiskThreshold ?? DEFAULT_ENGINE_CONFIG.criticalRiskThreshold,
@@ -134,6 +138,7 @@ export class EngineConfigService {
       minimumMarginPct: Number(updated.minimumMarginPct),
       maxMarkdownPct: Number(updated.maxMarkdownPct),
       maxMarkupPct: Number(updated.maxMarkupPct),
+      maxCostMarkupPct: Number(updated.maxCostMarkupPct),
       lowRiskThreshold: updated.lowRiskThreshold,
       highRiskThreshold: updated.highRiskThreshold,
       criticalRiskThreshold: updated.criticalRiskThreshold,

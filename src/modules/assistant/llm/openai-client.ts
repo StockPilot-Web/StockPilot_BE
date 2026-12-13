@@ -1,5 +1,6 @@
 import { env } from '../../../config/env';
 import { AppError } from '../../../common/errors/app-error';
+import { logger } from '../../../common/logger';
 
 export type LlmFailureReason = 'DISABLED' | 'TIMEOUT' | 'HTTP' | 'QUOTA' | 'INVALID_RESPONSE';
 
@@ -56,52 +57,108 @@ export interface OpenAiClientOptions {
 
 const RETRYABLE = new Set([429, 500, 502, 503, 504]);
 
-/** Connection settings for the provider chosen by AI_PROVIDER. */
-function providerDefaults(): { apiStyle: LlmApiStyle; apiKey?: string; model: string; baseUrl: string } {
-  if (env.AI_PROVIDER === 'gemini') {
+export type LlmProviderName = 'openai' | 'gemini' | 'nvidia';
+
+interface ProviderTarget {
+  provider: LlmProviderName | 'custom';
+  apiStyle: LlmApiStyle;
+  apiKey: string;
+  model: string;
+  baseUrl: string;
+}
+
+/** Connection settings for a specific provider. */
+function configForProvider(provider: LlmProviderName): { apiStyle: LlmApiStyle; apiKey?: string; model: string; baseUrl: string } {
+  if (provider === 'gemini') {
     return { apiStyle: 'chat', apiKey: env.GEMINI_API_KEY, model: env.GEMINI_MODEL, baseUrl: env.GEMINI_BASE_URL };
   }
-  if (env.AI_PROVIDER === 'nvidia') {
+  if (provider === 'nvidia') {
     return { apiStyle: 'chat', apiKey: env.NVIDIA_API_KEY, model: env.NVIDIA_MODEL, baseUrl: env.NVIDIA_BASE_URL };
   }
   return { apiStyle: 'responses', apiKey: env.OPENAI_API_KEY, model: env.OPENAI_MODEL, baseUrl: env.OPENAI_BASE_URL };
 }
 
-/** True when the chosen provider has a key and AI_ENABLED is not explicitly "false". */
+/** Connection settings for the provider chosen by AI_PROVIDER. */
+function providerDefaults(): { apiStyle: LlmApiStyle; apiKey?: string; model: string; baseUrl: string } {
+  return configForProvider(env.AI_PROVIDER);
+}
+
+/** Ordered list of configured providers: primary (AI_PROVIDER) first, then other providers with API keys as failover. */
+function buildProviderChain(): ProviderTarget[] {
+  const order: LlmProviderName[] = [
+    env.AI_PROVIDER,
+    ...(['gemini', 'nvidia', 'openai'] as LlmProviderName[]).filter((p) => p !== env.AI_PROVIDER),
+  ];
+  const targets: ProviderTarget[] = [];
+  for (const provider of order) {
+    const cfg = configForProvider(provider);
+    if (cfg.apiKey) {
+      targets.push({
+        provider,
+        apiStyle: cfg.apiStyle,
+        apiKey: cfg.apiKey,
+        model: cfg.model,
+        baseUrl: cfg.baseUrl.replace(/\/+$/, ''),
+      });
+    }
+  }
+  return targets;
+}
+
+/** True when at least one configured provider has a key and AI_ENABLED is not explicitly "false". */
 export function isAiConfigured(): boolean {
-  return Boolean(providerDefaults().apiKey) && env.AI_ENABLED !== 'false';
+  return buildProviderChain().length > 0 && env.AI_ENABLED !== 'false';
 }
 
 /**
  * Minimal LLM client on Node's built-in fetch (no SDK dependency): OpenAI Responses API, or
- * Chat Completions for OpenAI-compatible providers such as Gemini.
+ * Chat Completions for OpenAI-compatible providers such as Gemini and NVIDIA NIM.
+ * Supports automatic failover across configured providers when the primary provider fails.
  * One retry on rate limits and server errors; every attempt is bounded by the timeout.
  * The API key never appears in errors or logs.
  */
 export class OpenAiClient {
-  private readonly apiStyle: LlmApiStyle;
-  private readonly apiKey?: string;
+  private readonly providers: ProviderTarget[];
   private readonly enabled: boolean;
   readonly model: string;
-  private readonly baseUrl: string;
   private readonly timeoutMs: number;
   private readonly fetchImpl: typeof fetch;
   private readonly retryDelayMs: number;
 
   constructor(options: OpenAiClientOptions = {}) {
     const defaults = providerDefaults();
-    this.apiStyle = options.apiStyle ?? defaults.apiStyle;
-    this.apiKey = options.apiKey ?? defaults.apiKey;
+    const hasExplicitOverride =
+      options.apiKey !== undefined ||
+      options.apiStyle !== undefined ||
+      options.baseUrl !== undefined ||
+      options.model !== undefined;
+
+    if (hasExplicitOverride) {
+      const apiKey = options.apiKey ?? defaults.apiKey;
+      this.providers = apiKey
+        ? [
+            {
+              provider: 'custom',
+              apiStyle: options.apiStyle ?? defaults.apiStyle,
+              apiKey,
+              model: options.model ?? defaults.model,
+              baseUrl: (options.baseUrl ?? defaults.baseUrl).replace(/\/+$/, ''),
+            },
+          ]
+        : [];
+    } else {
+      this.providers = buildProviderChain();
+    }
+
     this.enabled = options.enabled ?? env.AI_ENABLED !== 'false';
-    this.model = options.model ?? defaults.model;
-    this.baseUrl = (options.baseUrl ?? defaults.baseUrl).replace(/\/+$/, '');
+    this.model = this.providers[0]?.model ?? options.model ?? defaults.model;
     this.timeoutMs = options.timeoutMs ?? env.AI_TIMEOUT_MS;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.retryDelayMs = options.retryDelayMs ?? 600;
   }
 
   get available(): boolean {
-    return this.enabled && Boolean(this.apiKey);
+    return this.enabled && this.providers.length > 0;
   }
 
   async complete(request: LlmRequest): Promise<LlmResult> {
@@ -109,8 +166,34 @@ export class OpenAiClient {
       throw new LlmUnavailableError('DISABLED', 'AI assistant is not configured');
     }
 
-    const body = this.apiStyle === 'chat' ? chatBody(this.model, request) : responsesBody(this.model, request);
-    const path = this.apiStyle === 'chat' ? '/chat/completions' : '/responses';
+    let lastError: unknown;
+    for (let i = 0; i < this.providers.length; i += 1) {
+      const target = this.providers[i];
+      try {
+        return await this.completeWithTarget(target, request);
+      } catch (error) {
+        lastError = error;
+        const hasNext = i < this.providers.length - 1;
+        if (hasNext && error instanceof LlmUnavailableError) {
+          logger.warn('ai_provider_failover', {
+            fromProvider: target.provider,
+            fromModel: target.model,
+            toProvider: this.providers[i + 1].provider,
+            toModel: this.providers[i + 1].model,
+            reason: error.reason,
+          });
+          continue;
+        }
+        throw error;
+      }
+    }
+
+    throw lastError;
+  }
+
+  private async completeWithTarget(target: ProviderTarget, request: LlmRequest): Promise<LlmResult> {
+    const body = target.apiStyle === 'chat' ? chatBody(target.model, request) : responsesBody(target.model, request);
+    const path = target.apiStyle === 'chat' ? '/chat/completions' : '/responses';
 
     const started = Date.now();
     let lastStatus: number | undefined;
@@ -120,9 +203,9 @@ export class OpenAiClient {
       }
       let response: Response;
       try {
-        response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+        response = await this.fetchImpl(`${target.baseUrl}${path}`, {
           method: 'POST',
-          headers: { Authorization: `Bearer ${this.apiKey}`, 'Content-Type': 'application/json' },
+          headers: { Authorization: `Bearer ${target.apiKey}`, 'Content-Type': 'application/json' },
           body: JSON.stringify(body),
           signal: AbortSignal.timeout(this.timeoutMs),
         });
@@ -148,7 +231,7 @@ export class OpenAiClient {
       }
 
       const data = (await response.json().catch(() => null)) as (OpenAiResponse & ChatCompletionResponse) | null;
-      const text = data ? (this.apiStyle === 'chat' ? extractChatText(data) : extractText(data)) : '';
+      const text = data ? (target.apiStyle === 'chat' ? extractChatText(data) : extractText(data)) : '';
       if (!data || !text) {
         throw new LlmUnavailableError('INVALID_RESPONSE', 'AI provider returned an empty response');
       }
@@ -165,7 +248,7 @@ export class OpenAiClient {
       return {
         text,
         json,
-        model: data.model ?? this.model,
+        model: data.model ?? target.model,
         inputTokens: data.usage?.input_tokens ?? data.usage?.prompt_tokens ?? 0,
         outputTokens: data.usage?.output_tokens ?? data.usage?.completion_tokens ?? 0,
         latencyMs: Date.now() - started,

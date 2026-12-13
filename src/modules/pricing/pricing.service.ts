@@ -2,10 +2,11 @@ import { PrismaClient, Prisma, RecommendationStatus } from '@prisma/client';
 import { prisma as defaultPrisma } from '../../config/db';
 import { ConflictError, NotFoundError, ValidationError } from '../../common/errors/app-error';
 import { DemandTrend } from '../decision-engine/demand-metrics.service';
-import { DEFAULT_ENGINE_CONFIG } from '../decision-engine/engine-config.service';
+import { DEFAULT_ENGINE_CONFIG, DECISION_ENGINE_VERSION } from '../decision-engine/engine-config.service';
 import { DecisionDataStatus, PricingEvaluator, PricingEvaluationResult } from '../decision-engine/pricing-evaluator';
 import { AuditLogService } from '../../common/services/audit-log.service';
 import { BusinessSyncService } from '../../common/services/business-sync.service';
+import { validPendingRecommendationWhere } from './pending-recommendation';
 
 export interface PricingEvaluationInput {
   storeId: number;
@@ -134,7 +135,7 @@ export class PricingService {
       overstockScore,
       stockoutScore,
       confidenceScore,
-      engineVersion = 'DECISION_ENGINE_V1',
+      engineVersion = DECISION_ENGINE_VERSION,
     } = input;
 
     const reasonJson = {
@@ -194,9 +195,20 @@ export class PricingService {
       limit: number;
     }
   ) {
+    const now = new Date();
+    const statusFilter = query.status === 'PENDING'
+      ? validPendingRecommendationWhere(storeId, now)
+      : query.status
+      ? { status: query.status }
+      : {
+          OR: [
+            { status: { not: 'PENDING' as const } },
+            validPendingRecommendationWhere(storeId, now),
+          ],
+        };
     const where: Prisma.PricingRecommendationWhereInput = {
       storeId,
-      ...(query.status ? { status: query.status } : {}),
+      ...statusFilter,
       ...(query.stockItemId ? { stockItemId: query.stockItemId } : {}),
     };
 
@@ -393,7 +405,7 @@ export class PricingService {
       const minimumPrice = PricingEvaluator.calculateMinimumPrice(Number(rec.stockItem.costPrice), minimumMarginPct);
       if (customPrice < minimumPrice) {
         throw new ValidationError(
-          `Custom price ${customPrice.toLocaleString()} is below minimum margin floor ${minimumPrice.toLocaleString()}`
+          `Giá ${customPrice.toLocaleString('vi-VN')} đ thấp hơn giá sàn ${minimumPrice.toLocaleString('vi-VN')} đ (biên lãi tối thiểu ${Math.round(minimumMarginPct * 100)}%)`
         );
       }
 
@@ -523,7 +535,11 @@ export class PricingService {
 
     const rec = await tx.pricingRecommendation.findFirst({
       where: { id: recommendationId, storeId },
-      include: { stockItem: true },
+      include: {
+        stockItem: {
+          include: { product: { select: { isActive: true } } },
+        },
+      },
     });
 
     if (!rec) {
@@ -534,8 +550,19 @@ export class PricingService {
       throw new ConflictError('STALE_PRICING_RECOMMENDATION');
     }
 
+    if (rec.stockItem.isActive === false || rec.stockItem.product?.isActive === false) {
+      throw new ConflictError('PRICING_RECOMMENDATION_INACTIVE_PRODUCT');
+    }
+
     if (rec.status !== 'PENDING') {
       throw new ConflictError(`Pricing recommendation is already ${rec.status}`);
+    }
+
+    if (rec.engineVersion !== DECISION_ENGINE_VERSION) {
+      throw new ConflictError('PRICING_RECOMMENDATION_STALE_ENGINE_VERSION', {
+        currentEngineVersion: DECISION_ENGINE_VERSION,
+        recommendationEngineVersion: rec.engineVersion,
+      });
     }
 
     if (rec.expiresAt && rec.expiresAt <= new Date()) {
@@ -587,9 +614,10 @@ export class PricingService {
 
     const stockItem = await tx.stockItem.findFirst({
       where: { id: stockItemId, storeId },
+      include: { product: { select: { isActive: true } } },
     });
 
-    if (!stockItem) {
+    if (!stockItem || stockItem.isActive === false || stockItem.product?.isActive === false) {
       throw new NotFoundError('StockItem not found');
     }
 

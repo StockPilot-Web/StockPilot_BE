@@ -8,6 +8,9 @@ import { createScanSessionSchema, submitScanSchema } from './scanner.schema';
 export const scannerRouter = Router();
 const controller = new ScannerController();
 
+// GET /api/v1/scanner/expo-url — resolve latest Expo Go launch URL for production channel
+scannerRouter.get('/expo-url', (req, res, next) => controller.getLatestExpoUrl(req, res, next));
+
 // POST /api/v1/scanner/pair — pair mobile scanner with 6-char code from web POS
 scannerRouter.post('/pair', (req, res, next) => controller.pairSession(req, res, next));
 

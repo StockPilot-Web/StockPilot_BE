@@ -128,7 +128,7 @@ describe('MỤC 1 - pricing thresholds follow EngineConfig', () => {
   });
 
   it('bumps the engine version because default pricing output changed', () => {
-    expect(DECISION_ENGINE_VERSION).toBe('DECISION_ENGINE_V2.2');
+    expect(DECISION_ENGINE_VERSION).toBe('DECISION_ENGINE_V2.3');
   });
 
   it('passes the store thresholds from EngineConfig into the pricing evaluation', async () => {

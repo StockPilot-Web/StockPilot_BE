@@ -209,9 +209,10 @@ export class PricingEvaluator {
           value: daysSinceLastSale,
         });
       } else {
+        const coverText = daysOfCover !== null ? `Độ phủ: ${daysOfCover} ngày` : 'Chưa có lượt bán gần đây';
         factors.push({
           code: 'OVERSTOCK_RISK',
-          label: `Tồn kho dư thừa cao (Điểm rủi ro: ${overstockScore}, Độ phủ: ${daysOfCover ?? 'N/A'} ngày)`,
+          label: `Tồn kho dư thừa cao (Điểm rủi ro: ${overstockScore}, ${coverText})`,
           impact: 'GIẢM_10%',
           value: { overstockScore, daysOfCover },
         });
@@ -234,19 +235,24 @@ export class PricingEvaluator {
       const targetPrice = sellingPrice * (1.0 - rawDiscount);
 
       // Apply Minimum Price Floor Guard
+      const floorWasApplied = minimumPrice > targetPrice;
       const clampedPrice = Math.max(minimumPrice, targetPrice);
-      const roundedPrice = Math.round(clampedPrice / 1000) * 1000;
+      // Always round up after applying the floor so the displayed/accepted price
+      // cannot fall below the minimum margin threshold due to rounding.
+      const roundedPrice = Math.ceil(clampedPrice / 1000) * 1000;
 
       if (roundedPrice < sellingPrice) {
         const actualDiscountPct = Number((((sellingPrice - roundedPrice) / sellingPrice) * 100).toFixed(1));
         const expectedMarginPct = Number((((roundedPrice - costPrice) / roundedPrice) * 100).toFixed(1));
 
-        factors.push({
-          code: 'PRICE_FLOOR_GUARD',
-          label: `Giá sàn bảo đảm biên lợi nhuận tối thiểu ${(minimumMarginPct * 100).toFixed(0)}%: ${minimumPrice.toLocaleString()} đ`,
-          impact: 'BẢO_VỆ_GIÁ_SÀN',
-          value: { minimumPrice, expectedMarginPct },
-        });
+        if (floorWasApplied) {
+          factors.push({
+            code: 'PRICE_FLOOR_GUARD',
+            label: `Giá sàn bảo đảm biên lợi nhuận tối thiểu ${(minimumMarginPct * 100).toFixed(0)}%: ${minimumPrice.toLocaleString()} đ`,
+            impact: 'BẢO_VỆ_GIÁ_SÀN',
+            value: { minimumPrice, expectedMarginPct },
+          });
+        }
 
         return {
           action: 'DECREASE',

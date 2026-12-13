@@ -13,7 +13,9 @@
 // V2.2: pricing triggers follow the store config (highRiskThreshold for the overstock markdown and the
 // stockout markup, targetCoverageDays × 1.5 for excess cover). With the default config the markup
 // trigger moves from a fixed 60 to 50, so pricing output changes and older snapshots must be recomputed.
-export const DECISION_ENGINE_VERSION = 'DECISION_ENGINE_V2.2';
+// V2.3: pricing recommendations round up after applying the margin floor, and the floor guard is
+// recorded only when it actually clamps the target price. Older pricing snapshots must be recomputed.
+export const DECISION_ENGINE_VERSION = 'DECISION_ENGINE_V2.3';
 
 export interface ResolvedEngineConfig {
   leadTimeDays: number;
@@ -26,6 +28,7 @@ export interface ResolvedEngineConfig {
   minimumMarginPct: number;
   maxMarkdownPct: number;
   maxMarkupPct: number;
+  maxCostMarkupPct: number;
   lowRiskThreshold: number;
   highRiskThreshold: number;
   criticalRiskThreshold: number;
@@ -50,6 +53,8 @@ export const DEFAULT_ENGINE_CONFIG: ResolvedEngineConfig = {
   minimumMarginPct: 0.20,
   maxMarkdownPct: 0.30,
   maxMarkupPct: 0.20,
+  // This is a review threshold, not a price ceiling. Shops can override it per their category mix.
+  maxCostMarkupPct: 1000,
   lowRiskThreshold: 25,
   highRiskThreshold: 50,
   criticalRiskThreshold: 75,

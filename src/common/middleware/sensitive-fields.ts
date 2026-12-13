@@ -22,6 +22,7 @@ const SENSITIVE_KEYS = new Set([
   'minimumMarginPct',
   'maxMarkdownPct',
   'maxMarkupPct',
+  'maxCostMarkupPct',
   'expectedMarginPct',
   'curMargin',
   'lossPerUnit',

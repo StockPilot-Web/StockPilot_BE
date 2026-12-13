@@ -1,8 +1,9 @@
 import crypto from 'crypto';
 import { PrismaClient, Prisma, AlertType, AlertSeverity, AlertStatus, Role } from '@prisma/client';
 import { prisma as defaultPrisma } from '../../config/db';
-import { ConflictError, NotFoundError } from '../../common/errors/app-error';
+import { ConflictError, ForbiddenError, NotFoundError } from '../../common/errors/app-error';
 import { AuditLogService } from '../../common/services/audit-log.service';
+import { PushNotificationService } from '../../common/services/push-notification.service';
 import { canViewFinancials } from '../../common/utils/role-access';
 import { logger } from '../../common/logger';
 import { classifyRisk } from '../decision-engine/risk-classification';
@@ -26,6 +27,13 @@ export interface AlertEvaluationInput {
   deadStockSeverity: 'NONE' | 'WARNING' | 'CRITICAL';
   daysSinceLastSale: number | null;
   confidenceScore: number;
+  /** Additional engine evidence shown in the alert detail view. */
+  historyDays?: number;
+  dataStatus?: 'OK' | 'INSUFFICIENT_DATA';
+  daysOfCover?: number | null;
+  safetyStock?: number;
+  confidenceLevel?: 'LOW' | 'MEDIUM' | 'HIGH';
+  calculatedAt?: string;
   engineVersion?: string;
   unusualDemand: {
     isAnomaly: boolean;
@@ -33,8 +41,20 @@ export interface AlertEvaluationInput {
     zScore: number;
   };
   /** Store risk bands (engine config); defaults match DEFAULT_ENGINE_CONFIG. */
+  lowRiskThreshold?: number;
   highRiskThreshold?: number;
   criticalRiskThreshold?: number;
+  slowMovingDays?: number;
+  deadStockDays?: number;
+  priceAnomaly?: {
+    isAnomaly: boolean;
+    severity: 'WARNING' | 'CRITICAL' | null;
+    markupPct: number | null;
+    thresholdPrice: number | null;
+    costPrice: number;
+    sellingPrice: number;
+    maxCostMarkupPct: number;
+  };
 }
 
 /**
@@ -93,6 +113,24 @@ export function describeOverstock(sku: string, availableStock: number, detail?: 
   return `Sản phẩm ${sku}: ${parts.join('; ')}.`;
 }
 
+/**
+ * Maps days without a sale to the shared 0-100 alert risk scale.
+ * Slow-moving starts at 50, dead stock at 75, and critical dead stock at 100.
+ */
+export function calculateSlowMovingRiskScore(
+  daysSinceLastSale: number | null,
+  slowMovingDays: number,
+  deadStockDays: number
+): number {
+  if (daysSinceLastSale === null || daysSinceLastSale < slowMovingDays) return 0;
+  if (daysSinceLastSale >= deadStockDays * 2) return 100;
+  if (daysSinceLastSale >= deadStockDays) {
+    return Math.min(100, Math.round(75 + ((daysSinceLastSale - deadStockDays) / deadStockDays) * 25));
+  }
+  const range = Math.max(1, deadStockDays - slowMovingDays);
+  return Math.min(75, Math.round(50 + ((daysSinceLastSale - slowMovingDays) / range) * 25));
+}
+
 export class AlertService {
   constructor(private readonly prisma: PrismaClient = defaultPrisma) {}
 
@@ -123,10 +161,20 @@ export class AlertService {
       deadStockSeverity,
       daysSinceLastSale,
       confidenceScore,
+      historyDays,
+      dataStatus,
+      daysOfCover,
+      safetyStock,
+      confidenceLevel,
+      calculatedAt,
       engineVersion = 'DECISION_ENGINE_V1',
+      lowRiskThreshold = 25,
       unusualDemand,
       highRiskThreshold = 50,
       criticalRiskThreshold = 75,
+      slowMovingDays = 60,
+      deadStockDays = 90,
+      priceAnomaly,
     } = input;
 
     // Same categories as the Decision Engine overview (see risk-classification.ts).
@@ -138,6 +186,26 @@ export class AlertService {
       isDeadStock,
       highRiskThreshold,
     });
+
+    // Keep the evidence that produced the alert with the alert itself. This prevents the UI from
+    // guessing from a stale or incomplete reasonJson and makes every score explainable to the user.
+    const analysisEvidence = {
+      availableStock,
+      reorderPoint,
+      stockoutScore,
+      overstockScore,
+      confidenceScore,
+      ...(historyDays !== undefined ? { historyDays } : {}),
+      ...(dataStatus !== undefined ? { dataStatus } : {}),
+      ...(daysOfCover !== undefined ? { daysOfCover } : {}),
+      ...(safetyStock !== undefined ? { safetyStock } : {}),
+      ...(confidenceLevel !== undefined ? { confidenceLevel } : {}),
+      ...(calculatedAt !== undefined ? { calculatedAt } : {}),
+      engineVersion,
+      lowRiskThreshold,
+      highRiskThreshold,
+      criticalRiskThreshold,
+    };
 
     // 1. Determine active alert triggers
     // Priority: STOCKOUT supersedes LOW_STOCK (mutually exclusive)
@@ -157,7 +225,7 @@ export class AlertService {
         riskScore: 100,
         title: `Hết hàng: ${sku} (${productName})`,
         message: `Sản phẩm ${sku} hiện có sẵn 0 sản phẩm trong kho. Cần nhập hàng khẩn cấp.`,
-        reasonJson: { availableStock, reorderPoint, stockoutScore: 100 },
+        reasonJson: { ...analysisEvidence, stockoutScore: 100 },
       };
     } else if (classification.stockoutRisk) {
       const sev: AlertSeverity =
@@ -168,7 +236,7 @@ export class AlertService {
         riskScore: stockoutScore,
         title: `Cảnh báo tồn kho thấp: ${sku}`,
         message: `Sản phẩm ${sku} chỉ còn ${availableStock} đơn vị khả dụng, dưới điểm đặt hàng ${reorderPoint}.`,
-        reasonJson: { availableStock, reorderPoint, stockoutScore },
+        reasonJson: analysisEvidence,
       };
     }
 
@@ -184,13 +252,17 @@ export class AlertService {
 
     if (isDeadStock) {
       const sev: AlertSeverity = deadStockSeverity === 'CRITICAL' ? 'CRITICAL' : 'WARNING';
+      const deadStockRiskScore = Math.max(
+        overstockScore,
+        calculateSlowMovingRiskScore(daysSinceLastSale, slowMovingDays, deadStockDays)
+      );
       overstockTrigger = {
         type: 'DEAD_STOCK',
         severity: sev,
-        riskScore: overstockScore,
+        riskScore: deadStockRiskScore,
         title: `Hàng tồn kho ứ đọng: ${sku}`,
         message: `Sản phẩm ${sku} không có giao dịch bán hàng trong ${daysSinceLastSale ?? 90} ngày qua. Cần xem xét giảm giá xả hàng.`,
-        reasonJson: { daysSinceLastSale, overstockScore, deadStockSeverity },
+        reasonJson: { ...analysisEvidence, daysSinceLastSale, deadStockSeverity },
       };
     } else if (classification.overstockRisk) {
       overstockTrigger = {
@@ -199,7 +271,7 @@ export class AlertService {
         riskScore: overstockScore,
         title: `Cảnh báo thừa hàng: ${sku}`,
         message: describeOverstock(sku, availableStock, overstockDetail),
-        reasonJson: { overstockScore, availableStock, ...(overstockDetail ? { overstock: overstockDetail } : {}) },
+        reasonJson: { ...analysisEvidence, ...(overstockDetail ? { overstock: overstockDetail } : {}) },
       };
     }
 
@@ -213,13 +285,14 @@ export class AlertService {
     } | null = null;
 
     if (!isDeadStock && isSlowMoving) {
+      const slowMovingRiskScore = calculateSlowMovingRiskScore(daysSinceLastSale, slowMovingDays, deadStockDays);
       slowMovingTrigger = {
         type: 'SLOW_MOVING',
         severity: 'WARNING',
-        riskScore: 0,
+        riskScore: slowMovingRiskScore,
         title: `Hàng bán chậm: ${sku}`,
         message: `Sản phẩm ${sku} không ghi nhận doanh số bán trong ${daysSinceLastSale ?? 'nhiều'} ngày.`,
-        reasonJson: { isSlowMoving, daysSinceLastSale, overstockScore },
+        reasonJson: { ...analysisEvidence, isSlowMoving, daysSinceLastSale, slowMovingRiskScore, slowMovingDays, deadStockDays },
       };
     }
 
@@ -244,11 +317,39 @@ export class AlertService {
           unusualDemand.type === 'NEW_DEMAND_SPIKE'
             ? `Sản phẩm ${sku} bất ngờ phát sinh lượt bán mới sau thời gian dài không có nhu cầu.`
             : `Sản phẩm ${sku} có biến động nhu cầu đột biến (Độ lệch chuẩn Z: ${unusualDemand.zScore}).`,
-        reasonJson: unusualDemand,
+        reasonJson: { ...analysisEvidence, ...unusualDemand },
       };
     }
 
-    const triggers = [stockoutTrigger, overstockTrigger, slowMovingTrigger, anomalyTrigger].filter(Boolean) as Array<
+    let priceAnomalyTrigger: {
+      type: AlertType;
+      severity: AlertSeverity;
+      riskScore: number;
+      title: string;
+      message: string;
+      reasonJson: Record<string, unknown>;
+    } | null = null;
+
+    if (priceAnomaly?.isAnomaly && priceAnomaly.severity) {
+      priceAnomalyTrigger = {
+        type: 'PRICE_ANOMALY',
+        severity: priceAnomaly.severity,
+        riskScore: priceAnomaly.severity === 'CRITICAL' ? 100 : 75,
+        title: `Giá bán bất thường: ${sku}`,
+        message: `Giá bán ${priceAnomaly.sellingPrice.toLocaleString('vi-VN')} đ cao hơn đáng kể so với giá nhập ${priceAnomaly.costPrice.toLocaleString('vi-VN')} đ. Cần kiểm tra lại dữ liệu hoặc xác nhận chiến lược giá.`,
+        reasonJson: {
+          ...analysisEvidence,
+          costPrice: priceAnomaly.costPrice,
+          sellingPrice: priceAnomaly.sellingPrice,
+          markupPct: priceAnomaly.markupPct === null ? null : Number(priceAnomaly.markupPct.toFixed(1)),
+          thresholdPrice: priceAnomaly.thresholdPrice,
+          maxCostMarkupPct: priceAnomaly.maxCostMarkupPct,
+          reviewOnly: true,
+        },
+      };
+    }
+
+    const triggers = [stockoutTrigger, overstockTrigger, slowMovingTrigger, anomalyTrigger, priceAnomalyTrigger].filter(Boolean) as Array<
       NonNullable<typeof stockoutTrigger>
     >;
 
@@ -280,7 +381,7 @@ export class AlertService {
           },
         });
 
-        await this.notifyStoreUsers(db, storeId, createdAlert.id, trigger.title, trigger.message);
+        await this.notifyStoreUsers(db, storeId, createdAlert.id, trigger.type, trigger.title, trigger.message);
       } else {
         // Edge-triggered: an alert the owner resolved by hand stays resolved while its condition
         // persists; it reopens only after the engine has seen the condition clear (resolvedBy ENGINE).
@@ -307,7 +408,7 @@ export class AlertService {
         });
 
         if (shouldReopen) {
-          await this.notifyStoreUsers(db, storeId, existing.id, trigger.title, trigger.message);
+          await this.notifyStoreUsers(db, storeId, existing.id, trigger.type, trigger.title, trigger.message);
         }
       }
     }
@@ -320,6 +421,7 @@ export class AlertService {
       'SLOW_MOVING',
       'DEAD_STOCK',
       'UNUSUAL_DEMAND',
+      'PRICE_ANOMALY',
     ];
     for (const type of allPossibleTypes) {
       // If STOCKOUT is active, make sure LOW_STOCK is resolved
@@ -363,12 +465,17 @@ export class AlertService {
     db: Prisma.TransactionClient | PrismaClient,
     storeId: number,
     alertId: number,
+    alertType: AlertType,
     title: string,
     message: string
   ) {
     try {
       const storeUsers = await db.user.findMany({
-        where: { storeId, isActive: true, role: { in: ['SHOP_OWNER', 'WAREHOUSE_STAFF'] } },
+        where: {
+          storeId,
+          isActive: true,
+          role: alertType === 'PRICE_ANOMALY' ? 'SHOP_OWNER' : { in: ['SHOP_OWNER', 'WAREHOUSE_STAFF'] },
+        },
         select: { id: true },
       });
       if (storeUsers.length > 0) {
@@ -384,6 +491,20 @@ export class AlertService {
             isRead: false,
           })),
         });
+      }
+
+      // Send real-time Expo Push to logged-in Shop Owners for engine alerts
+      // (STOCKOUT & LOW_STOCK are already pushed immediately by BusinessSyncService.checkAndPushStockAlerts)
+      if (alertType !== 'STOCKOUT' && alertType !== 'LOW_STOCK' && process.env.NODE_ENV !== 'test') {
+        PushNotificationService.getInstance(this.prisma)
+          .sendToOwners(storeId, {
+            title,
+            body: message,
+            priority: 'high',
+            sound: 'default',
+            data: { type: 'STOCK_ALERT', alertType, alertId },
+          })
+          .catch(() => {});
       }
     } catch (err) {
       // Ignore notification dispatch error so alert creation is not blocked
@@ -403,10 +524,27 @@ export class AlertService {
     },
     role?: Role
   ) {
+    const hidePriceAnomaly = role !== undefined && !canViewFinancials(role);
+    if (hidePriceAnomaly && query.type === 'PRICE_ANOMALY') {
+      return {
+        items: [],
+        pagination: {
+          page: query.page,
+          limit: query.limit,
+          total: 0,
+          totalPages: 0,
+        },
+      };
+    }
+
     const where: Prisma.AlertWhereInput = {
       storeId,
       ...(query.status ? { status: query.status } : {}),
-      ...(query.type ? { type: query.type } : {}),
+      ...(query.type
+        ? { type: query.type }
+        : hidePriceAnomaly
+        ? { type: { not: 'PRICE_ANOMALY' } }
+        : {}),
       ...(query.severity ? { severity: query.severity } : {}),
       ...(query.stockItemId ? { stockItemId: query.stockItemId } : {}),
     };
@@ -444,16 +582,18 @@ export class AlertService {
     };
   }
 
-  async getStats(storeId: number) {
+  async getStats(storeId: number, role?: Role) {
+    const priceTypeFilter =
+      role !== undefined && !canViewFinancials(role) ? { type: { not: 'PRICE_ANOMALY' as const } } : {};
     const [criticalCount, warningCount, infoCount, openCount, acknowledgedCount, resolvedCount, totalCount] =
       await Promise.all([
-        this.prisma.alert.count({ where: { storeId, status: { in: ['OPEN', 'ACKNOWLEDGED'] }, severity: 'CRITICAL' } }),
-        this.prisma.alert.count({ where: { storeId, status: { in: ['OPEN', 'ACKNOWLEDGED'] }, severity: 'WARNING' } }),
-        this.prisma.alert.count({ where: { storeId, status: { in: ['OPEN', 'ACKNOWLEDGED'] }, severity: 'INFO' } }),
-        this.prisma.alert.count({ where: { storeId, status: 'OPEN' } }),
-        this.prisma.alert.count({ where: { storeId, status: 'ACKNOWLEDGED' } }),
-        this.prisma.alert.count({ where: { storeId, status: 'RESOLVED' } }),
-        this.prisma.alert.count({ where: { storeId } }),
+        this.prisma.alert.count({ where: { storeId, ...priceTypeFilter, status: { in: ['OPEN', 'ACKNOWLEDGED'] }, severity: 'CRITICAL' } }),
+        this.prisma.alert.count({ where: { storeId, ...priceTypeFilter, status: { in: ['OPEN', 'ACKNOWLEDGED'] }, severity: 'WARNING' } }),
+        this.prisma.alert.count({ where: { storeId, ...priceTypeFilter, status: { in: ['OPEN', 'ACKNOWLEDGED'] }, severity: 'INFO' } }),
+        this.prisma.alert.count({ where: { storeId, ...priceTypeFilter, status: 'OPEN' } }),
+        this.prisma.alert.count({ where: { storeId, ...priceTypeFilter, status: 'ACKNOWLEDGED' } }),
+        this.prisma.alert.count({ where: { storeId, ...priceTypeFilter, status: 'RESOLVED' } }),
+        this.prisma.alert.count({ where: { storeId, ...priceTypeFilter } }),
       ]);
 
     return {
@@ -485,6 +625,9 @@ export class AlertService {
 
       if (!alert) {
         throw new NotFoundError('Không tìm thấy cảnh báo');
+      }
+      if (alert.type === 'PRICE_ANOMALY' && options.actorRole !== 'SHOP_OWNER') {
+        throw new ForbiddenError('Chỉ chủ shop được xử lý cảnh báo giá bán bất thường');
       }
 
       if (alert.status === 'RESOLVED') {
@@ -606,17 +749,32 @@ export class AlertService {
     }
 
     const actorName = actor?.fullName || actor?.email || 'Nhân viên kho';
+    const ackTitle = `${actorName} đã xác nhận cảnh báo`;
+    const ackMessage = note ? `${alert.title}. Ghi chú: ${note}` : alert.title;
+
     await tx.notification.createMany({
       data: owners.map((owner) => ({
         storeId,
         userId: owner.id,
         type: 'alert_ack',
-        title: `${actorName} đã xác nhận cảnh báo`,
-        message: note ? `${alert.title}. Ghi chú: ${note}` : alert.title,
+        title: ackTitle,
+        message: ackMessage,
         entityType: 'ALERT',
         entityId: String(alert.id),
         isRead: false,
       })),
     });
+
+    if (process.env.NODE_ENV !== 'test') {
+      PushNotificationService.getInstance(this.prisma)
+        .sendToOwners(storeId, {
+          title: ackTitle,
+          body: ackMessage,
+          priority: 'high',
+          sound: 'default',
+          data: { type: 'ALERT_ACK', alertId: alert.id },
+        })
+        .catch(() => {});
+    }
   }
 }

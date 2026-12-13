@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
+import { Prisma } from '@prisma/client';
 import { AiDecisionService } from './ai-decision.service';
-import { explainSkuQuerySchema } from './assistant.schema';
+import { conversationParamSchema, explainSkuQuerySchema } from './assistant.schema';
 import { FINANCIAL_DATA_RESTRICTED_MESSAGE } from './assistant.service';
 import { prisma } from '../../config/db';
 import { env } from '../../config/env';
@@ -85,7 +86,7 @@ export class AssistantController {
   chat = async (req: Request, res: Response, next: NextFunction) => {
     try {
       const storeId = req.user!.storeId!;
-      const { question, stockItemId } = req.body;
+      const { question, stockItemId, conversationId } = req.body;
       const q = (question || '').trim();
 
       if (req.user?.role === 'WAREHOUSE_STAFF') {
@@ -98,6 +99,7 @@ export class AssistantController {
             success: true,
             data: {
               id: 'staff-guard',
+              conversationId: conversationId ?? null,
               answer: FINANCIAL_DATA_RESTRICTED_MESSAGE,
               actionLinks: [],
               meta: null,
@@ -109,12 +111,20 @@ export class AssistantController {
       }
 
       await assertAiQuota(storeId);
-      const result = await this.service.chat(storeId, q, stockItemId ? Number(stockItemId) : undefined, req.user!.role, req.user?.userId);
+      const result = await this.service.chat(
+        storeId,
+        q,
+        stockItemId ? Number(stockItemId) : undefined,
+        req.user!.role,
+        req.user?.userId,
+        conversationId
+      );
 
       return res.status(200).json({
         success: true,
         data: {
           id: result.interactionId ?? `local-${Date.now()}`,
+          conversationId: result.conversationId ?? conversationId ?? null,
           answer: result.answer,
           actionLinks: result.actionLinks || [],
           meta: result.dataSnapshot || null,
@@ -146,28 +156,86 @@ export class AssistantController {
   getHistory = async (req: Request, res: Response, next: NextFunction) => {
     try {
       const storeId = req.user!.storeId!;
-      const limit = Math.min(50, Math.max(1, parseInt(req.query.limit as string) || 20));
+      const limit = Math.min(200, Math.max(1, parseInt(req.query.limit as string) || 50));
 
       const interactions = await prisma.aiInteraction.findMany({
         where: { storeId, userId: req.user!.userId },
         orderBy: { createdAt: 'desc' },
         take: limit * 4,
-        select: { id: true, model: true, questionText: true, responseText: true, status: true, contextSummaryJson: true, createdAt: true },
+        select: {
+          id: true,
+          conversationId: true,
+          model: true,
+          questionText: true,
+          responseText: true,
+          status: true,
+          contextSummaryJson: true,
+          createdAt: true,
+        },
       });
 
       const chatTurns = interactions
         .filter((item) => {
-          const feature = (item.contextSummaryJson as { feature?: string } | null)?.feature;
-          return !feature || feature === 'CHAT';
+          const summary = item.contextSummaryJson as { feature?: string; hiddenFromHistory?: boolean } | null;
+          const feature = summary?.feature;
+          return (!feature || feature === 'CHAT') && !summary?.hiddenFromHistory;
         })
         .slice(0, limit)
         .map(({ contextSummaryJson, ...item }) => ({
           ...item,
           id: item.id.toString(),
+          conversationId: item.conversationId ?? null,
           source: (contextSummaryJson as { source?: string } | null)?.source === 'AI' ? 'AI' : 'RULES',
         }));
 
       return res.status(200).json({ success: true, data: chatTurns });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  /**
+   * Hides one conversation from the user's chat sidebar without deleting ai_interactions rows,
+   * keeping daily quota accounting and token telemetry intact.
+   */
+  deleteConversation = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const storeId = req.user!.storeId!;
+      const userId = req.user!.userId!;
+      const { conversationId } = conversationParamSchema.parse(req.params);
+      const targetConversationId = conversationId === 'legacy' ? null : conversationId;
+
+      const rows = await prisma.aiInteraction.findMany({
+        where: { storeId, userId, conversationId: targetConversationId },
+        select: { id: true, contextSummaryJson: true },
+      });
+
+      const chatRows = rows.filter((row) => {
+        const summary = row.contextSummaryJson as { feature?: string; hiddenFromHistory?: boolean } | null;
+        return (!summary?.feature || summary.feature === 'CHAT') && !summary?.hiddenFromHistory;
+      });
+
+      if (chatRows.length > 0) {
+        await prisma.$transaction(async (tx) => {
+          for (const row of chatRows) {
+            const currentSummary =
+              row.contextSummaryJson && typeof row.contextSummaryJson === 'object' && !Array.isArray(row.contextSummaryJson)
+                ? (row.contextSummaryJson as Record<string, unknown>)
+                : {};
+            await tx.aiInteraction.update({
+              where: { id: row.id },
+              data: {
+                contextSummaryJson: {
+                  ...currentSummary,
+                  hiddenFromHistory: true,
+                } as Prisma.InputJsonObject,
+              },
+            });
+          }
+        });
+      }
+
+      return res.status(200).json({ success: true, data: { archivedCount: chatRows.length } });
     } catch (error) {
       next(error);
     }
@@ -179,7 +247,13 @@ export class AssistantController {
   transcribe = async (req: Request, res: Response, next: NextFunction) => {
     try {
       if (!env.GROQ_API_KEY) {
-        return res.status(503).json({ success: false, error: { message: 'GROQ_API_KEY chưa được cấu hình.' } });
+        return res.status(503).json({
+          success: false,
+          error: {
+            code: 'VOICE_STT_UNAVAILABLE',
+            message: 'Dịch vụ nhận diện giọng nói chưa khả dụng. Vui lòng chuyển sang nhập câu hỏi bằng văn bản.',
+          },
+        });
       }
 
       let audioBuffer: Buffer | undefined;
@@ -204,30 +278,61 @@ export class AssistantController {
       const blob = new Blob([audioBuffer], { type: mimeType });
       formData.append('file', blob, fileName);
       formData.append('model', env.GROQ_WHISPER_MODEL || 'whisper-large-v3');
-      formData.append('language', 'vi');
+      const requestedLanguage = req.body?.language === 'en' ? 'en' : 'vi';
+      formData.append('language', requestedLanguage);
       formData.append('response_format', 'json');
+      formData.append('prompt', 'StockPilot, Pilot AI, KiotViet, Sapo, POS, quản lý bán hàng, tồn kho, doanh thu, lợi nhuận, giá vốn, hóa đơn, khách hàng, nhà cung cấp, sản phẩm, chiết khấu.');
 
-      const response = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${env.GROQ_API_KEY}`,
-        },
-        body: formData,
-      });
+      let response: globalThis.Response;
+      try {
+        response = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${env.GROQ_API_KEY}`,
+          },
+          body: formData,
+          signal: AbortSignal.timeout(15_000),
+        });
+      } catch (fetchErr) {
+        const isTimeout = fetchErr instanceof Error && (fetchErr.name === 'TimeoutError' || fetchErr.name === 'AbortError');
+        logger.error('groq_transcribe_network_error', { isTimeout, message: fetchErr instanceof Error ? fetchErr.message : String(fetchErr) });
+        return res.status(isTimeout ? 504 : 503).json({
+          success: false,
+          error: {
+            code: isTimeout ? 'VOICE_STT_TIMEOUT' : 'VOICE_STT_UNAVAILABLE',
+            message: 'Không thể kết nối dịch vụ nhận diện giọng nói (Groq Whisper). Vui lòng chuyển sang nhập câu hỏi bằng văn bản.',
+          },
+        });
+      }
 
       if (!response.ok) {
         const errorData = await response.json().catch(() => null);
         logger.error('groq_transcribe_error', { status: response.status, errorData });
-        return res.status(response.status).json({
+        const status = response.status === 429 ? 429 : 503;
+        return res.status(status).json({
           success: false,
-          error: { message: 'Lỗi khi nhận diện giọng nói từ Groq Whisper' },
+          error: {
+            code: response.status === 429 ? 'VOICE_STT_QUOTA' : 'VOICE_STT_FAILED',
+            message:
+              response.status === 429
+                ? 'Dịch vụ nhận diện giọng nói đang quá tải hoặc hết hạn mức. Vui lòng chuyển sang nhập câu hỏi bằng văn bản.'
+                : 'Dịch vụ nhận diện giọng nói tạm thời gặp sự cố. Vui lòng chuyển sang nhập câu hỏi bằng văn bản.',
+          },
         });
       }
 
       const data = (await response.json()) as { text?: string };
+      let transcribedText = (data.text || '').trim();
+      transcribedText = transcribedText
+        .replace(/\b(cây\s*ốc\s*việt|k\s*kiốt\s*việt|ki\s*ốt\s*việt|k\s*kiot\s*viet|kiot\s*viet)\b/gi, 'KiotViet')
+        .replace(/\b(stock\s*pilot|s\s*tốc\s*pai\s*lợt|tốc\s*pai\s*lợt)\b/gi, 'StockPilot')
+        .replace(/\b(pilot\s*ai|ai\s*pilot|ây\s*ai\s*pai\s*lợt|pai\s*lợt\s*ai)\b/gi, 'Pilot AI')
+        .replace(/\b(sa\s*po)\b/gi, 'Sapo')
+        .replace(/\b(pi\s*âu\s*ét|bê\s*ô\s*ét)\b/gi, 'POS');
+
       return res.status(200).json({
         success: true,
-        data: { text: (data.text || '').trim() },
+        data: { text: transcribedText },
       });
     } catch (error) {
       next(error);

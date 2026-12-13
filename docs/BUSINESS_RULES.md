@@ -258,6 +258,8 @@ Exports that expose owner-sensitive revenue, refund, cost, margin, or pricing de
 
 Pricing recommendations, price history, and pricing notifications are visible to `SHOP_OWNER` only. Staff responses are built from an allowlist (`decision-view.ts`), never by redacting owner output.
 
+The Decision Engine also raises an owner-only `PRICE_ANOMALY` alert when the selling price exceeds the store's configured `maxCostMarkupPct` over cost. This is a review signal, not an automatic price correction: cost price alone cannot determine the optimal retail price.
+
 ### PRI-006
 
 At most one `PENDING` recommendation exists per SKU. It becomes `EXPIRED` when the engine no longer recommends a change, when the SKU's selling or cost price is changed through product management or import (same transaction), or when `expiresAt` passes (nightly job).

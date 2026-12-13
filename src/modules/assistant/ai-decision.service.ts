@@ -1,3 +1,5 @@
+import { toBusinessDateKey } from '../../common/utils/business-date';
+import { createHash } from 'crypto';
 import { AiInteractionStatus, Prisma, PrismaClient, Role } from '@prisma/client';
 import { prisma as defaultPrisma } from '../../config/db';
 import { logger } from '../../common/logger';
@@ -5,9 +7,11 @@ import { canViewFinancials } from '../../common/utils/role-access';
 import { DecisionEngineService } from '../decision-engine/decision-engine.service';
 import { AnalyticsService } from '../analytics/analytics.service';
 import { AssistantService, FINANCIAL_DATA_RESTRICTED_MESSAGE, normalizeVietnameseVoiceQuery } from './assistant.service';
-import { aiMemoryService } from './ai-memory.service';
+import { aiMemoryService, calculateHybridSimilarity } from './ai-memory.service';
 import { LlmFailureReason, LlmResult, LlmUnavailableError, OpenAiClient } from './llm/openai-client';
 import { rankSuggestions, ReorderCandidate } from './suggestion-ranking';
+import { MultiAgentOrchestrator } from './agents/multi-agent.orchestrator';
+import { validPendingRecommendationWhere } from '../pricing/pending-recommendation';
 
 export type { ActionSuggestion, SuggestionKind } from './suggestion-ranking';
 
@@ -25,8 +29,62 @@ export interface AiAnswerMeta {
 
 const RULES_MODEL = 'StockPilot-Rules-v2';
 
+interface DailyCacheEntry {
+  question: string;
+  answer: string;
+  createdAt: number;
+}
+
+interface DailyCacheBucket {
+  fingerprint: string;
+  entries: Map<string, DailyCacheEntry>;
+}
+
+const DAILY_CACHE_MAX_BUCKETS = 100;
+const DAILY_CACHE_MAX_ENTRIES_PER_BUCKET = 50;
+
+function getTodayDateVN(): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date());
+}
+
+function canonicalizeQuestion(q: string): string {
+  return q
+    .toLowerCase()
+    .replace(/[?!.,;:()[\]"'`~]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractNumericTokens(q: string): string {
+  return (q.match(/\d+/g) || []).join(',');
+}
+
+const STORE_BUSINESS_KEYWORDS = [
+  'tồn kho', 'ton kho', 'hết hàng', 'het hang', 'sắp hết', 'sap het', 'tồn nhiều', 'ton nhieu',
+  'doanh thu', 'lợi nhuận', 'loi nhuan', 'giá vốn', 'gia von', 'giá bán', 'gia ban',
+  'giảm giá', 'giam gia', 'chiến dịch', 'chien dich', 'khuyến mãi', 'khuyen mai', 'xả hàng', 'xa hang',
+  'đơn hàng', 'don hang', 'sản phẩm', 'san pham', 'cảnh báo', 'canh bao', 'rủi ro', 'rui ro',
+  'hôm nay', 'hom nay', 'tháng này', 'thang nay', 'tuần này', 'tuan nay', 'đọng vốn', 'dong von',
+  'bán chạy', 'ban chay', 'bán chậm', 'ban cham', 'doanh số', 'doanh so', 'lãi', 'lỗ',
+];
+
+function isStoreBusinessQuery(question: string): boolean {
+  const lower = question.toLowerCase();
+  return STORE_BUSINESS_KEYWORDS.some((kw) => lower.includes(kw));
+}
+
+export type AssistantLanguage = 'vi' | 'en';
+
+export function detectAssistantLanguage(question: string): AssistantLanguage {
+  const q = (question || '').trim().toLowerCase();
+  if (/[ăâđêôơưáàảãạấầẩẫậắằẳẵặéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ]/i.test(q)) return 'vi';
+  const vietnameseWords = ['hàng', 'kho', 'tồn', 'bán', 'doanh', 'thu', 'lợi', 'nhuận', 'sản', 'phẩm', 'cảnh', 'báo'];
+  if (vietnameseWords.some((word) => q.includes(word))) return 'vi';
+  return 'en';
+}
+
 const BASE_INSTRUCTIONS = [
-  'Bạn là AI Pilot — Trợ lý Cá nhân AI & Cố vấn Quản trị Cửa hàng của StockPilot tại Việt Nam.',
+  'Bạn là Pilot AI — Trợ lý Cá nhân AI & Cố vấn Quản trị Cửa hàng của StockPilot tại Việt Nam.',
   '',
   'QUY TẮC CỐT LÕI (BẮT BUỘC TUÂN THỦ):',
   '1. TRẢ LỜI ĐÚNG VÀ TRÚNG CÂU HỎI (QUAN TRỌNG NHẤT):',
@@ -40,10 +98,10 @@ const BASE_INSTRUCTIONS = [
   '     (Ví dụ: "Anh/chị cần em hỗ trợ kiểm tra đơn hàng, xem tồn kho hay việc gì khác không ạ? Em có thể giúp anh/chị ngay đấy ạ!", hoặc "Anh/chị có cần em hỗ trợ thêm gì cho cửa hàng nữa không ạ?").',
   '',
   '3. KHI HỎI VỀ SỐ LIỆU THÁNG TRƯỚC, BẤT KỲ THÁNG NÀO HOẶC SẢN PHẨM BÁN CHẠY THEO THÁNG:',
-  '   - Khối <store_data> đã được nạp ĐẦY ĐỦ 100% SỐ LIỆU THẬT CỦA TẤT CẢ CÁC THÁNG (allMonthsPerformance: Tháng 5, 6, 7, 8, 9, 10, 11/2026 kèm Top sản phẩm bán chạy nhất từng tháng).',
+  '   - Khối <store_data> chứa số liệu thật của mọi tháng có bán hàng (allMonthsPerformance: gồm đơn hoàn thành và lịch sử bán hàng đã nhập, chia theo giờ Việt Nam, kèm Top sản phẩm bán chạy từng tháng).',
   '   - Nếu người dùng hỏi bằng giọng nói bị méo âm (như "thống tóm" -> Tháng 8, "bón chạy" -> Bán chạy), hãy tự động hiểu đúng ý định của chủ cửa hàng.',
   '   - LẤY TOÀN BỘ SỐ LIỆU CHÍNH XÁC từ allMonthsPerformance: Doanh thu thực tế, số đơn hàng, tổng sản phẩm bán ra, lợi nhuận gộp, biên lợi nhuận, và Top 5 sản phẩm bán chạy nhất.',
-  '   - TUYỆT ĐỐI KHÔNG BỊA ĐẶT SỐ LIỆU và KHÔNG BAO GIỜ NÓI LÀ "CHƯA GHI NHẬN" hoặc "KHÔNG BIẾT", vì dữ liệu thật của mọi tháng đều đã có sẵn.',
+  '   - TUYỆT ĐỐI KHÔNG BỊA ĐẶT SỐ LIỆU. Tháng nào không có trong allMonthsPerformance thì nói rõ cửa hàng chưa có dữ liệu bán hàng tháng đó.',
   '   - Luôn đưa ra các nhận xét xu hướng và 2-3 giải pháp chiến lược thực tế cho Chủ cửa hàng (nhập hàng, tối ưu giá, kích cầu).',
   '   - QUY CHUẨN TRÌNH BÀY BẢNG SO SÁNH DOANH SỐ (QUAN TRỌNG):',
   '     + Dùng cấu trúc bảng 4 cột chuẩn: | Chỉ số kinh doanh | [Tháng X] | [Tháng Y] | Chênh lệch / Xu hướng |',
@@ -82,8 +140,11 @@ const BASE_INSTRUCTIONS = [
 const STAFF_INSTRUCTIONS =
   '- Người hỏi là NHÂN VIÊN KHO: tuyệt đối không bàn về giá vốn, lợi nhuận, biên lợi nhuận, doanh thu hay giá bán đề xuất. Chỉ nói về số lượng, tồn kho và việc vận hành kho.';
 
-function instructionsFor(role: Role | undefined, task: string): string {
-  return [BASE_INSTRUCTIONS, canViewFinancials(role) ? '' : STAFF_INSTRUCTIONS, '', `Nhiệm vụ: ${task}`]
+function instructionsFor(role: Role | undefined, task: string, language: AssistantLanguage = 'vi'): string {
+  const languageRule = language === 'en'
+    ? 'LANGUAGE: Answer entirely in natural English. Do not translate the user back into Vietnamese. Keep product names, SKUs and currency facts unchanged.'
+    : 'NGÔN NGỮ: Trả lời hoàn toàn bằng tiếng Việt tự nhiên.';
+  return [BASE_INSTRUCTIONS, languageRule, canViewFinancials(role) ? '' : STAFF_INSTRUCTIONS, '', `Nhiệm vụ: ${task}`]
     .filter((line, i, all) => line !== '' || all[i - 1] !== '')
     .join('\n');
 }
@@ -100,6 +161,8 @@ function dataBlock(question: string, data: unknown): string {
  * rule-based answer is returned with source "RULES". Nothing here writes business data.
  */
 export class AiDecisionService {
+  private readonly dailyResponseCache = new Map<string, DailyCacheBucket>();
+
   constructor(
     private readonly prisma: PrismaClient = defaultPrisma,
     private readonly rules: AssistantService = new AssistantService(prisma),
@@ -108,11 +171,123 @@ export class AiDecisionService {
     private readonly analytics: AnalyticsService = new AnalyticsService()
   ) {}
 
+  /**
+   * Computes a fast fingerprint of the store's mutable business state (orders, stock movements,
+   * items, inventory balances, alerts, pricing recommendations). When nothing has changed, the
+   * fingerprint stays identical; any data mutation immediately changes it and invalidates cache.
+   */
+  private async getStoreDataFingerprint(storeId: number): Promise<string | null> {
+    try {
+      const p = this.prisma as any;
+      if (
+        !p?.order?.aggregate ||
+        !p?.stockMovement?.aggregate ||
+        !p?.stockItem?.aggregate ||
+        !p?.inventoryBalance?.aggregate
+      ) {
+        return null;
+      }
+
+      const [orders, movements, items, balances, alerts, pricing, history] = await Promise.all([
+        p.order.aggregate({ where: { storeId }, _count: true, _max: { updatedAt: true, createdAt: true } }),
+        p.stockMovement.aggregate({ where: { storeId }, _count: true, _max: { createdAt: true } }),
+        p.stockItem.aggregate({ where: { storeId }, _count: true, _max: { updatedAt: true } }),
+        p.inventoryBalance.aggregate({ where: { storeId }, _sum: { quantity: true, reservedQuantity: true }, _max: { updatedAt: true } }),
+        p.alert?.aggregate
+          ? p.alert.aggregate({ where: { storeId }, _count: true, _max: { updatedAt: true } })
+          : Promise.resolve(null),
+        p.pricingRecommendation?.aggregate
+          ? p.pricingRecommendation.aggregate({
+              where: validPendingRecommendationWhere(storeId),
+              _count: true,
+              _max: { createdAt: true, expiresAt: true, updatedAt: true },
+            })
+          : Promise.resolve(null),
+        // Imported sales history changes revenue answers too.
+        p.historicalSale?.aggregate
+          ? p.historicalSale.aggregate({ where: { storeId }, _count: true, _max: { createdAt: true } })
+          : Promise.resolve(null),
+      ]);
+
+      const raw = JSON.stringify({
+        o: [orders._count, orders._max?.updatedAt?.toISOString?.() ?? null, orders._max?.createdAt?.toISOString?.() ?? null],
+        m: [movements._count, movements._max?.createdAt?.toISOString?.() ?? null],
+        i: [items._count, items._max?.updatedAt?.toISOString?.() ?? null],
+        b: [balances._sum?.quantity ?? 0, balances._sum?.reservedQuantity ?? 0, balances._max?.updatedAt?.toISOString?.() ?? null],
+        a: alerts ? [alerts._count, alerts._max?.updatedAt?.toISOString?.() ?? null] : null,
+        p: pricing
+          ? [
+              pricing._count,
+              pricing._max?.createdAt?.toISOString?.() ?? null,
+              pricing._max?.expiresAt?.toISOString?.() ?? null,
+              pricing._max?.updatedAt?.toISOString?.() ?? null,
+            ]
+          : null,
+        h: history ? [history._count, history._max?.createdAt?.toISOString?.() ?? null] : null,
+      });
+
+      return createHash('sha256').update(raw).digest('hex').slice(0, 16);
+    } catch {
+      return null;
+    }
+  }
+
+  private lookupDailyCache(bucketKey: string, fingerprint: string, ask: string): DailyCacheEntry | null {
+    const bucket = this.dailyResponseCache.get(bucketKey);
+    if (!bucket) return null;
+
+    if (bucket.fingerprint !== fingerprint) {
+      // Store data changed — purge stale entries for this bucket immediately
+      this.dailyResponseCache.delete(bucketKey);
+      return null;
+    }
+
+    const canonical = canonicalizeQuestion(ask);
+    const exact = bucket.entries.get(canonical);
+    if (exact) return exact;
+
+    const askNums = extractNumericTokens(canonical);
+    let best: DailyCacheEntry | null = null;
+    let bestScore = -1;
+
+    for (const [entryCanonical, entry] of bucket.entries.entries()) {
+      if (extractNumericTokens(entryCanonical) !== askNums) continue;
+      const { score } = calculateHybridSimilarity(canonical, entryCanonical);
+      if (score >= 0.92 && score > bestScore) {
+        bestScore = score;
+        best = entry;
+      }
+    }
+    return best;
+  }
+
+  private storeDailyCache(bucketKey: string, fingerprint: string, ask: string, answer: string): void {
+    const canonical = canonicalizeQuestion(ask);
+    if (!canonical || !answer) return;
+
+    let bucket = this.dailyResponseCache.get(bucketKey);
+    if (!bucket || bucket.fingerprint !== fingerprint) {
+      if (this.dailyResponseCache.size >= DAILY_CACHE_MAX_BUCKETS) {
+        const oldestKey = this.dailyResponseCache.keys().next().value;
+        if (oldestKey) this.dailyResponseCache.delete(oldestKey);
+      }
+      bucket = { fingerprint, entries: new Map() };
+      this.dailyResponseCache.set(bucketKey, bucket);
+    }
+
+    if (bucket.entries.size >= DAILY_CACHE_MAX_ENTRIES_PER_BUCKET) {
+      const oldestEntryKey = bucket.entries.keys().next().value;
+      if (oldestEntryKey) bucket.entries.delete(oldestEntryKey);
+    }
+    bucket.entries.set(canonical, { question: ask, answer, createdAt: Date.now() });
+  }
+
   async explainSku(storeId: number, stockItemId: number, question: string | undefined, role: Role | undefined, userId?: number) {
     const base = await this.rules.explainSku(storeId, stockItemId, question, role);
     const ask = question?.trim() || 'Giải thích tình trạng tồn kho, rủi ro và việc nên làm cho sản phẩm này.';
+    const language = detectAssistantLanguage(ask);
     const ai = await this.tryComplete(storeId, userId, 'SKU_EXPLAIN', ask, {
-      instructions: instructionsFor(role, 'Giải thích chuyên sâu tình trạng sản phẩm: tồn kho khả dụng, tốc độ bán, rủi ro, và 1–3 hành động cụ thể nên làm ngay. Trực diện, súc tích.'),
+      instructions: instructionsFor(role, 'Giải thích chuyên sâu tình trạng sản phẩm: tồn kho khả dụng, tốc độ bán, rủi ro, và 1–3 hành động cụ thể nên làm ngay. Trực diện, súc tích.', language),
       input: dataBlock(ask, base.factualContext),
       maxOutputTokens: 1000,
     }, base.explanation);
@@ -141,7 +316,7 @@ export class AiDecisionService {
     return { ...base, summary: ai.text, ...ai.meta };
   }
 
-  async getStoreContext(storeId: number, role: Role | undefined, targetStockItemId?: number) {
+  async getStoreContext(storeId: number, role: Role | undefined, _targetStockItemId?: number) {
     const canSeeFinancials = canViewFinancials(role);
     try {
       const [
@@ -193,7 +368,7 @@ export class AiDecisionService {
         }),
         canSeeFinancials
           ? this.prisma.pricingRecommendation.findMany({
-              where: { storeId, status: 'PENDING' },
+              where: validPendingRecommendationWhere(storeId),
               select: {
                 id: true,
                 action: true,
@@ -210,12 +385,13 @@ export class AiDecisionService {
           ? this.prisma.order.findMany({
               where: {
                 storeId,
-                status: { in: ['FULFILLED', 'CONFIRMED'] },
+                status: 'FULFILLED',
               },
               select: {
                 id: true,
                 orderNumber: true,
                 createdAt: true,
+                fulfilledAt: true,
                 totalAmount: true,
                 createdById: true,
                 payments: {
@@ -292,7 +468,7 @@ export class AiDecisionService {
       }> = {};
 
       const now = new Date();
-      const todayStr = now.toISOString().slice(0, 10);
+      const todayStr = toBusinessDateKey(now);
       const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
       const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
 
@@ -319,21 +495,56 @@ export class AiDecisionService {
       let totalStaffCompletedOrders = 0;
       let totalStaffRevenue = 0;
 
-      if (Array.isArray(ordersAll)) {
-        for (const o of ordersAll) {
-          const dateStr = o.createdAt.toISOString().slice(0, 10);
-          const ym = o.createdAt.toISOString().slice(0, 7);
+      // Imported sales history counts as sales too (grouped per invoice code and VN day), like the
+      // Analytics screen; it has no cashier, so it never counts toward staff performance.
+      const historyRows = canSeeFinancials
+        ? await this.prisma.historicalSale.findMany({
+            where: { storeId },
+            select: {
+              id: true, source: true, externalOrderId: true, externalSku: true, soldAt: true,
+              quantity: true, totalAmount: true, costPriceSnapshot: true,
+              stockItem: { select: { sku: true, name: true, costPrice: true } },
+            },
+          })
+        : [];
+      const historyOrders = new Map<string, any>();
+      for (const r of historyRows) {
+        const key = r.externalOrderId ? `${r.source}:${r.externalOrderId}:${toBusinessDateKey(r.soldAt)}` : `row:${r.id}`;
+        const order = historyOrders.get(key) ?? {
+          id: -(historyOrders.size + 1), createdAt: r.soldAt, fulfilledAt: r.soldAt, totalAmount: 0,
+          createdById: null, payments: [], items: [], isHistorical: true,
+        };
+        order.totalAmount += Number(r.totalAmount);
+        order.items.push({
+          skuSnapshot: r.stockItem?.sku ?? r.externalSku,
+          nameSnapshot: r.stockItem?.name ?? r.externalSku,
+          quantity: r.quantity,
+          subtotal: r.totalAmount,
+          costPriceSnapshot: r.costPriceSnapshot ?? r.stockItem?.costPrice ?? 0,
+        });
+        historyOrders.set(key, order);
+      }
+      const salesAll: any[] = [...(Array.isArray(ordersAll) ? ordersAll : []), ...historyOrders.values()];
+
+      if (salesAll.length > 0) {
+        for (const o of salesAll) {
+          const soldAt: Date = o.fulfilledAt ?? o.createdAt;
+          // Business day / month in Vietnam time (UTC+7), same as reports.
+          const dateStr = toBusinessDateKey(soldAt);
+          const ym = dateStr.slice(0, 7);
           const oTotal = Number(o.totalAmount);
 
-          if (o.createdById) {
-            if (!staffPerfMap[o.createdById]) {
-              staffPerfMap[o.createdById] = { ordersCount: 0, revenue: 0 };
+          if (!o.isHistorical) {
+            if (o.createdById) {
+              if (!staffPerfMap[o.createdById]) {
+                staffPerfMap[o.createdById] = { ordersCount: 0, revenue: 0 };
+              }
+              staffPerfMap[o.createdById].ordersCount += 1;
+              staffPerfMap[o.createdById].revenue += oTotal;
             }
-            staffPerfMap[o.createdById].ordersCount += 1;
-            staffPerfMap[o.createdById].revenue += oTotal;
+            totalStaffCompletedOrders += 1;
+            totalStaffRevenue += oTotal;
           }
-          totalStaffCompletedOrders += 1;
-          totalStaffRevenue += oTotal;
 
           if (!monthMap[ym]) {
             const [y, m] = ym.split('-');
@@ -357,7 +568,7 @@ export class AiDecisionService {
             todayRevenue += oTotal;
           }
 
-          const is7d = o.createdAt >= sevenDaysAgo;
+          const is7d = soldAt >= sevenDaysAgo;
           if (is7d) {
             orders7dCount += 1;
             revenue7d += oTotal;
@@ -371,7 +582,7 @@ export class AiDecisionService {
             }
           }
 
-          const is30d = o.createdAt >= thirtyDaysAgo;
+          const is30d = soldAt >= thirtyDaysAgo;
           if (is30d) {
             orders30dCount += 1;
             revenue30d += oTotal;
@@ -537,7 +748,7 @@ export class AiDecisionService {
       const grossProfit30d = Math.max(0, revenue30d - cogs30d);
       const margin30dPct = revenue30d > 0 ? `${((grossProfit30d / revenue30d) * 100).toFixed(1)}%` : '0%';
 
-      const slowMovingCount = alerts.filter((a) => a.type === 'SLOW_MOVING').length || 4;
+      const slowMovingCount = alerts.filter((a) => a.type === 'SLOW_MOVING').length;
 
       const formattedStaff = storeUsers.map((u) => {
         const stats = staffPerfMap[u.id] || { ordersCount: 0, revenue: 0 };
@@ -602,8 +813,6 @@ export class AiDecisionService {
 
       const pricingOverview = {
         pendingApprovalCount: pricingRecommendations.length,
-        estimatedMarginUplift: '+18.4%',
-        projectedRevenueGain: '+12.500.000 đ',
         recommendationsSample: pricingRecommendations.slice(0, 15).map((r) => ({
           action: r.action,
           product: r.stockItem ? `${r.stockItem.name} (${r.stockItem.sku})` : undefined,
@@ -616,7 +825,7 @@ export class AiDecisionService {
       const salesAnalytics30DaysReport = analytics30d
         ? {
             period: '30 ngày qua (Khớp màn hình Phân tích & Báo cáo)',
-            strategicSummary: `Biên lợi nhuận gộp toàn kỳ đạt ${analytics30d.profitMargin}% với tổng doanh thu thuần ${analytics30d.netRevenue.toLocaleString('vi-VN')} đ. Hệ thống ghi nhận ${analytics30d.slowMovers?.length || 1} mặt hàng chậm luân chuyển.`,
+            strategicSummary: `Biên lợi nhuận gộp toàn kỳ đạt ${analytics30d.profitMargin}% với tổng doanh thu thuần ${analytics30d.netRevenue.toLocaleString('vi-VN')} đ. Hệ thống ghi nhận ${analytics30d.slowMoverCount ?? analytics30d.slowMovers?.length ?? 0} mặt hàng chậm luân chuyển.`,
             netRevenue: analytics30d.netRevenue,
             netRevenueFormatted: `${analytics30d.netRevenue.toLocaleString('vi-VN')} đ`,
             grossProfit: analytics30d.grossProfit,
@@ -629,7 +838,7 @@ export class AiDecisionService {
             inventoryCostValuation: analytics30d.inventoryCostValuation,
             inventoryCostValuationFormatted: `${analytics30d.inventoryCostValuation.toLocaleString('vi-VN')} đ`,
             totalStockQuantity: analytics30d.totalStockQuantity,
-            slowMovingItemsCount: analytics30d.slowMovers?.length || 1,
+            slowMovingItemsCount: analytics30d.slowMoverCount ?? analytics30d.slowMovers?.length ?? 0,
             topSellingProducts: analytics30d.topSellers?.slice(0, 5) ?? [],
           }
         : undefined;
@@ -751,21 +960,77 @@ export class AiDecisionService {
     }
   }
 
-  async chat(storeId: number, question: string, stockItemId: number | undefined, role: Role | undefined, userId?: number) {
+  async chat(
+    storeId: number,
+    question: string,
+    stockItemId: number | undefined,
+    role: Role | undefined,
+    userId?: number,
+    conversationId?: string
+  ) {
+    const cleanConversationId = conversationId?.trim() || undefined;
     const base = await this.rules.answerQuestion(storeId, question, stockItemId, role);
     if (base.answer === FINANCIAL_DATA_RESTRICTED_MESSAGE) {
-      return { ...base, ...(await this.recordRules(storeId, userId, 'CHAT', question, base.answer)) };
+      return {
+        ...base,
+        ...(await this.recordRules(storeId, userId, 'CHAT', question, base.answer, undefined, cleanConversationId)),
+        conversationId: cleanConversationId ?? null,
+      };
     }
     const normalizedQ = normalizeVietnameseVoiceQuery(question);
     const ask = normalizedQ.trim() || 'Phân tích tổng quan';
+    const responseLanguage = detectAssistantLanguage(question);
     const canSeeFinancials = canViewFinancials(role);
 
-    // 1. Kiểm tra Semantic Cache (Bộ nhớ AI nội bộ) trước khi gọi Gemini API
-    const memoryHit = process.env.NODE_ENV !== 'test' ? await aiMemoryService.findSimilarAnswer(ask, 0.75) : null;
+    // 1A. Same-Day + Unchanged-Data Cache:
+    // Nếu hỏi câu giống nhau trong cùng 1 ngày (Asia/Ho_Chi_Minh) và dữ liệu cửa hàng không thay đổi gì,
+    // trả lời ngay lập tức với dữ liệu chuẩn xác nhất. Nếu có bất kỳ thay đổi dữ liệu nào hoặc sang ngày mới,
+    // cache tự động vô hiệu hóa để tính toán lại với dữ liệu mới.
+    const dateVN = getTodayDateVN();
+    const fingerprint = process.env.NODE_ENV !== 'test' ? await this.getStoreDataFingerprint(storeId) : null;
+    const cacheBucketKey = `${storeId}:${canSeeFinancials ? 'fin' : 'staff'}:${stockItemId ?? 0}:${responseLanguage}:${dateVN}`;
+
+    if (fingerprint) {
+      const dailyHit = this.lookupDailyCache(cacheBucketKey, fingerprint, ask);
+      if (dailyHit) {
+        const interactionId = await this.record(storeId, userId, {
+          conversationId: cleanConversationId,
+          model: 'StockPilot-Daily-Data-Cache',
+          question: ask,
+          answer: dailyHit.answer,
+          status: 'SUCCESS',
+          latencyMs: 1,
+          summary: {
+            feature: 'CHAT',
+            source: 'AI',
+            cacheHit: true,
+            sameDayFingerprintHit: true,
+            dateVN,
+            fingerprint,
+          },
+        });
+
+        return {
+          ...base,
+          answer: dailyHit.answer,
+          source: 'AI' as AnswerSource,
+          model: 'StockPilot-Daily-Data-Cache',
+          interactionId,
+          conversationId: cleanConversationId ?? null,
+        };
+      }
+    }
+
+    // 1B. Kiểm tra Semantic Cache (chỉ cho câu hỏi FAQ tĩnh tiếng Việt, không liên quan số liệu cửa hàng)
+    const memoryHit =
+      responseLanguage === 'vi' && process.env.NODE_ENV !== 'test' && !isStoreBusinessQuery(ask)
+        ? await aiMemoryService.findSimilarAnswer(ask, 0.78)
+        : null;
     if (memoryHit) {
       const matchPct = Math.round(memoryHit.score * 100);
-      console.log(`[AI Memory HIT] Độ khớp: ${matchPct}% - Tiết kiệm 1 lượt gọi Gemini API`);
+      logger.debug('ai_memory_hit', { matchPct });
       const interactionId = await this.record(storeId, userId, {
+        conversationId: cleanConversationId,
         model: 'StockPilot-Semantic-Cache',
         question: ask,
         answer: memoryHit.item.answer,
@@ -786,21 +1051,41 @@ export class AiDecisionService {
         source: 'AI' as AnswerSource,
         model: 'StockPilot-Semantic-Cache',
         interactionId,
+        conversationId: cleanConversationId ?? null,
       };
     }
 
     // Fetch rich store data for grounding
     const storeContext = await this.getStoreContext(storeId, role, stockItemId);
 
-    const taskPrompt = canSeeFinancials
-      ? 'Hãy đóng vai trò một Trợ lý Cá nhân AI đắc lực, thông minh và tận tâm của Chủ cửa hàng. Trả lời CHÍNH XÁC và TRỰC TIẾP vào những gì người dùng hỏi. ĐẶC BIỆT KHI HỎI VỀ "quản lý kho", "thông tin kho", "tình trạng kho", "tồn kho", "hết hàng", "sắp hết hàng", "tồn nhiều", "nhiều tồn": BẮT BUỘC hiểu đây là Phân hệ Quản lý kho hàng & Tồn kho (trang Quản lý kho trên ứng dụng). Báo cáo đầy đủ 4 thẻ KPI trụ cột từ liveStoreSnapshot.inventoryOverview.warehouseKpis (1. Giá trị tồn kho / Tổng vốn trong kho; 2. Hết hàng kèm tên sản phẩm; 3. Sắp hết hàng kèm tên sản phẩm; 4. Tồn nhiều kèm ví dụ sản phẩm). TUYỆT ĐỐI KHÔNG bàn về nhân sự hay phân quyền nhân viên. Khi trích dẫn tổng giá trị tồn kho hoặc tổng số lượng sản phẩm trong kho, luôn trích dẫn con số tổng thể trong liveStoreSnapshot.inventoryOverview.warehouseKpis (ví dụ: tổng giá trị tồn kho là inventoryOverview.warehouseKpis.totalInventoryCostValueFormatted trên tổng số sản phẩm vật lý inventoryOverview.warehouseKpis.totalPhysicalUnits). Nếu người dùng chỉ hỏi ngày tháng, chào hỏi hoặc thông tin cụ thể, CHỈ trả lời đúng câu hỏi đó một cách lịch sự, tự nhiên và KHÔNG tự động chèn báo cáo hay cảnh báo không liên quan. Ở cuối câu trả lời, hãy luôn hỏi mở 1 câu gợi ý hỗ trợ thông minh sẵn sàng giúp đỡ ngay (ví dụ: "Anh/chị cần em hỗ trợ kiểm tra đơn hàng, xem tồn kho hay việc gì khác không ạ? Em có thể giúp anh/chị ngay đấy ạ!"). Khi người dùng yêu cầu tư vấn kinh doanh hoặc hỏi tình hình kho, mới phân tích chi tiết dựa trên <store_data>.'
-      : 'Đóng vai trò Trợ lý Kho AI. Khi hỏi về quản lý kho, tồn kho, hết hàng, sắp hết hàng, tồn nhiều: Báo cáo chính xác 3 chỉ số số lượng (Hết hàng, Sắp hết, Tồn nhiều) và tổng số lượng sản phẩm vật lý từ inventoryOverview.warehouseKpis. Tuyệt đối không bàn luận về giá vốn hay lợi nhuận, và không bàn luận về phân quyền nhân sự.';
+    // 2. Kích hoạt Hệ thống Đa Tác tử (Multi-Agent System):
+    // - Router Agent: Phân loại ý định (Kho / Giá & Tài chính / Chiến lược / Chat chung)
+    // - Inventory Agent & Pricing Agent: Rút trích số liệu chuyên môn tương ứng
+    // - Synthesizer Agent: Tổng hợp kết quả, thực hiện Critic Check chống lộ dữ liệu
+    const agentPlan = MultiAgentOrchestrator.run({
+      storeId,
+      question,
+      normalizedQuestion: ask,
+      role,
+      userId,
+      stockItemId,
+      canSeeFinancials,
+      responseLanguage,
+      storeContext,
+      ruleBasedAnalysis: {
+        summaryAnswer: base.answer,
+        dataSnapshot: base.dataSnapshot ?? null,
+      },
+    });
 
     const ai = await this.tryComplete(storeId, userId, 'CHAT', ask, {
-      instructions: instructionsFor(role, taskPrompt),
+      instructions: `${agentPlan.instructions}\n\n${responseLanguage === 'en'
+        ? 'FINAL LANGUAGE REQUIREMENT: Answer entirely in English, even if the source data or specialist notes are Vietnamese.'
+        : 'FINAL LANGUAGE REQUIREMENT: Answer entirely in Vietnamese.'}`,
       input: [
         `Thời gian hiện tại: ${new Date().toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}`,
         `Câu hỏi / Yêu cầu từ người dùng: ${ask}`,
+        `[Phân loại Tác tử / Multi-Agent Intent]: ${agentPlan.intent}`,
         '',
         '<store_data>',
         JSON.stringify(
@@ -810,6 +1095,7 @@ export class AiDecisionService {
               summaryAnswer: base.answer,
               dataSnapshot: base.dataSnapshot ?? null,
             },
+            specialistInsights: agentPlan.specialists,
           },
           (_k, v) => (typeof v === 'bigint' ? Number(v) : v),
           2
@@ -817,16 +1103,20 @@ export class AiDecisionService {
         '</store_data>',
       ].join('\n'),
       maxOutputTokens: 2500,
-    }, base.answer);
+    }, base.answer, cleanConversationId);
 
-    // 2. Tự động học (lưu lại) cặp Câu hỏi - Câu trả lời nếu Gemini trả lời thành công
+    // 2. Lưu cache trong ngày theo fingerprint dữ liệu & tự học FAQ tĩnh tiếng Việt
     if (ai.meta.source === 'AI' && ai.text && ai.text !== base.answer) {
-      if (process.env.NODE_ENV !== 'test') aiMemoryService.learn(ask, ai.text).catch((err) => {
-        logger.warn('ai_memory_learn_failed', { err });
-      });
+      if (fingerprint) {
+        this.storeDailyCache(cacheBucketKey, fingerprint, ask, ai.text);
+      }
+      if (responseLanguage === 'vi' && process.env.NODE_ENV !== 'test' && !isStoreBusinessQuery(ask)) {
+        aiMemoryService.learn(ask, ai.text).catch((err) => {
+          logger.warn('ai_memory_learn_failed', { err });
+        });
+      }
     }
-
-    return { ...base, answer: ai.text, ...ai.meta };
+    return { ...base, answer: ai.text, ...ai.meta, conversationId: cleanConversationId ?? null };
   }
 
   /**
@@ -841,7 +1131,7 @@ export class AiDecisionService {
       financial
         ? this.prisma.pricingRecommendation.findMany({
             // MAINTAIN changes nothing; expired recommendations can no longer be approved.
-            where: { storeId, status: 'PENDING', action: { not: 'MAINTAIN' }, OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
+            where: { ...validPendingRecommendationWhere(storeId, now), action: { not: 'MAINTAIN' } },
             orderBy: [{ riskScore: 'desc' }, { createdAt: 'desc' }],
             take: 20,
             select: {
@@ -912,14 +1202,16 @@ export class AiDecisionService {
     feature: string,
     question: string,
     request: Parameters<OpenAiClient['complete']>[0],
-    rulesAnswer: string
+    rulesAnswer: string,
+    conversationId?: string
   ): Promise<{ text: string; json?: unknown; meta: AiAnswerMeta }> {
     if (!this.llm.available) {
       const fallbackHit = await aiMemoryService.findFallbackAnswer(question, 0.55);
       if (fallbackHit) {
         const matchPct = Math.round(fallbackHit.score * 100);
-        console.log(`[AI Memory Fallback HIT] Độ khớp: ${matchPct}% - Cứu cánh khi Gemini API chưa cấu hình/tắt`);
+        logger.debug('ai_memory_fallback_hit_disabled', { matchPct });
         const interactionId = await this.record(storeId, userId, {
+          conversationId,
           model: 'StockPilot-Semantic-Cache-Fallback',
           question,
           answer: fallbackHit.item.answer,
@@ -944,13 +1236,13 @@ export class AiDecisionService {
           },
         };
       }
-      return { text: rulesAnswer, meta: await this.recordRules(storeId, userId, feature, question, rulesAnswer, 'DISABLED') };
+      return { text: rulesAnswer, meta: await this.recordRules(storeId, userId, feature, question, rulesAnswer, 'DISABLED', conversationId) };
     }
     const started = Date.now();
     try {
       const result: LlmResult = await this.llm.complete(request);
       const interactionId = await this.record(storeId, userId, {
-        model: result.model, question, answer: result.text, status: 'SUCCESS', inputTokens: result.inputTokens,
+        conversationId, model: result.model, question, answer: result.text, status: 'SUCCESS', inputTokens: result.inputTokens,
         outputTokens: result.outputTokens, latencyMs: result.latencyMs, summary: { feature, source: 'AI' },
       });
       return { text: result.text, json: result.json, meta: { source: 'AI', model: result.model, interactionId } };
@@ -962,8 +1254,9 @@ export class AiDecisionService {
       const fallbackHit = await aiMemoryService.findFallbackAnswer(question, 0.55);
       if (fallbackHit) {
         const matchPct = Math.round(fallbackHit.score * 100);
-        console.log(`[AI Memory Fallback HIT] Độ khớp: ${matchPct}% - Cứu cánh khi Gemini API gặp lỗi (${reason})`);
+        logger.debug('ai_memory_fallback_hit_error', { matchPct, reason });
         const interactionId = await this.record(storeId, userId, {
+          conversationId,
           model: 'StockPilot-Semantic-Cache-Fallback',
           question,
           answer: fallbackHit.item.answer,
@@ -990,6 +1283,7 @@ export class AiDecisionService {
       }
 
       const interactionId = await this.record(storeId, userId, {
+        conversationId,
         model: this.llm.model, question, answer: rulesAnswer, status: reason === 'TIMEOUT' ? 'TIMEOUT' : 'FAILED',
         latencyMs: Date.now() - started, summary: { feature, source: 'RULES', fallbackReason: reason },
       });
@@ -997,8 +1291,17 @@ export class AiDecisionService {
     }
   }
 
-  private async recordRules(storeId: number, userId: number | undefined, feature: string, question: string, answer: string, reason?: LlmFailureReason): Promise<AiAnswerMeta> {
+  private async recordRules(
+    storeId: number,
+    userId: number | undefined,
+    feature: string,
+    question: string,
+    answer: string,
+    reason?: LlmFailureReason,
+    conversationId?: string
+  ): Promise<AiAnswerMeta> {
     const interactionId = await this.record(storeId, userId, {
+      conversationId,
       model: RULES_MODEL, question, answer, status: 'SUCCESS', summary: { feature, source: 'RULES', ...(reason ? { fallbackReason: reason } : {}) },
     });
     return { source: 'RULES', model: RULES_MODEL, ...(reason ? { fallbackReason: reason } : {}), interactionId };
@@ -1008,6 +1311,7 @@ export class AiDecisionService {
     storeId: number,
     userId: number | undefined,
     entry: {
+      conversationId?: string;
       model: string; question: string; answer: string; status: AiInteractionStatus; inputTokens?: number; outputTokens?: number;
       latencyMs?: number; summary: Record<string, unknown>;
     }
@@ -1015,9 +1319,17 @@ export class AiDecisionService {
     try {
       const row = await this.prisma.aiInteraction.create({
         data: {
-          storeId, userId: userId ?? null, model: entry.model, questionText: entry.question.slice(0, 2000),
-          responseText: entry.answer, status: entry.status, inputTokens: entry.inputTokens ?? 0, outputTokens: entry.outputTokens ?? 0,
-          latencyMs: entry.latencyMs ?? null, contextSummaryJson: entry.summary as Prisma.InputJsonObject,
+          storeId,
+          userId: userId ?? null,
+          ...(entry.conversationId ? { conversationId: entry.conversationId } : {}),
+          model: entry.model,
+          questionText: entry.question.slice(0, 2000),
+          responseText: entry.answer,
+          status: entry.status,
+          inputTokens: entry.inputTokens ?? 0,
+          outputTokens: entry.outputTokens ?? 0,
+          latencyMs: entry.latencyMs ?? null,
+          contextSummaryJson: entry.summary as Prisma.InputJsonObject,
         },
         select: { id: true },
       });

@@ -1,6 +1,7 @@
 import { Response } from 'express';
 import { prisma } from '../../config/db';
 import { NotFoundError, ForbiddenError, ValidationError } from '../../common/errors/app-error';
+import { logger } from '../../common/logger';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -27,7 +28,9 @@ const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O/1/I confusion
 
 // ─── File persistence ────────────────────────────────────────────────────────
 // Lưu sessions xuống file JSON để survive server restart
-const SESSIONS_FILE = path.join(process.cwd(), 'data', 'scanner-sessions.json');
+const SESSIONS_FILE =
+  process.env.SCANNER_SESSIONS_PATH ||
+  path.join(process.cwd(), 'data', 'scanner-sessions.json');
 
 function ensureDataDir() {
   const dir = path.dirname(SESSIONS_FILE);
@@ -46,7 +49,7 @@ function persistSessions() {
     }));
     fs.writeFileSync(SESSIONS_FILE, JSON.stringify(data, null, 2), 'utf-8');
   } catch (err) {
-    console.warn('[Scanner] Không thể lưu sessions:', err);
+    logger.warn('scanner_sessions_save_failed', { error: err });
   }
 }
 
@@ -73,10 +76,10 @@ function loadPersistedSessions() {
       }
     }
     if (loaded > 0) {
-      console.log(`[Scanner] Đã khôi phục ${loaded} phiên ghép nối từ file`);
+      logger.info('scanner_sessions_restored', { count: loaded });
     }
   } catch (err) {
-    console.warn('[Scanner] Không thể đọc file sessions:', err);
+    logger.warn('scanner_sessions_restore_failed', { error: err });
   }
 }
 
@@ -134,8 +137,8 @@ export class ScannerService {
     });
     if (!store) throw new NotFoundError('Store not found or inactive');
 
-    // Nếu đã có session active cho store này → tái sử dụng
-    const existing = this.listSessions(storeId)[0];
+    // Nếu đã có session active cho chính user này trong store → tái sử dụng
+    const existing = this.listSessions(storeId, userId)[0];
     if (existing) {
       return existing;
     }
@@ -347,13 +350,17 @@ export class ScannerService {
   }
 
   /**
-   * List active sessions for a store (for display in POS UI).
+   * List active sessions for a store (optionally scoped to a specific userId).
    */
-  listSessions(storeId: number): ScanSession[] {
+  listSessions(storeId: number, userId?: number): ScanSession[] {
     const now = new Date();
     const result: ScanSession[] = [];
     for (const session of activeSessions.values()) {
-      if (session.storeId === storeId && session.expiresAt > now) {
+      if (
+        session.storeId === storeId &&
+        session.expiresAt > now &&
+        (userId === undefined || session.userId === userId)
+      ) {
         result.push(session);
       }
     }

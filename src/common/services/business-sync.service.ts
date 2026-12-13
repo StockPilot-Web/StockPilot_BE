@@ -6,6 +6,7 @@ import { DailySalesSummaryService } from '../../modules/daily-sales-summary/dail
 import { DecisionRecomputeQueue } from '../../modules/decision-engine/recompute-queue';
 import { toBusinessDateKey } from '../utils/business-date';
 import { logger } from '../logger';
+import { AutonomousRestockService } from '../../modules/assistant/autonomous-restock.service';
 
 /**
  * Post-commit trigger facade for the Decision Engine.
@@ -56,7 +57,11 @@ export class BusinessSyncService {
    * Re-evaluates risk alerts, coverage, and pricing recommendations for a list of SKUs.
    */
   async syncStockItems(storeId: number, stockItemIds: number[]): Promise<void> {
-    await this.queue.enqueue(storeId, Array.from(new Set(stockItemIds)));
+    const uniqueIds = Array.from(new Set(stockItemIds));
+    await this.queue.enqueue(storeId, uniqueIds);
+    this.checkAndPushStockAlerts(storeId, uniqueIds).catch((err) => {
+      logger.warn('syncStockItems_push_alert_failed', { err });
+    });
   }
 
   /**
@@ -65,6 +70,26 @@ export class BusinessSyncService {
    */
   async syncAfterSale(storeId: number, stockItemIds: number[]): Promise<void> {
     await this.queue.enqueue(storeId, stockItemIds, { summaryDateKeys: [toBusinessDateKey(new Date())] });
+    this.checkAndPushStockAlerts(storeId, stockItemIds).catch((err) => {
+      logger.warn('syncAfterSale_push_alert_failed', { err });
+    });
+  }
+
+  /**
+   * Evaluates if any sold items have dropped below minStockLevel, drafts AI restock proposals,
+   * and dispatches actionable push notifications to store owners.
+   */
+  async checkAndPushStockAlerts(storeId: number, stockItemIds: number[]): Promise<void> {
+    if (!stockItemIds.length) return;
+    try {
+      await AutonomousRestockService.getInstance(this.prisma)
+        .evaluateAndPropose(storeId, stockItemIds)
+        .catch((err) => {
+          logger.warn('autonomous_restock_evaluate_failed', { storeId, err });
+        });
+    } catch (err) {
+      logger.warn('checkAndPushStockAlerts_error', { storeId, err });
+    }
   }
 
   /**
@@ -73,6 +98,9 @@ export class BusinessSyncService {
    */
   async syncAfterInventoryMovement(storeId: number, stockItemIds: number[]): Promise<void> {
     await this.queue.enqueue(storeId, stockItemIds);
+    this.checkAndPushStockAlerts(storeId, stockItemIds).catch((err) => {
+      logger.warn('syncAfterInventoryMovement_push_alert_failed', { err });
+    });
   }
 
   /**

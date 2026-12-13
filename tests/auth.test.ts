@@ -134,6 +134,17 @@ describe('AuthService - Shop Owner Registration, Login & Session Management', ()
     ).rejects.toThrow(UnauthenticatedError);
   });
 
+  it('không tiết lộ tài khoản có tồn tại hay không khi email chưa đăng ký', async () => {
+    (prisma.user.findUnique as jest.Mock).mockResolvedValue(null);
+
+    await expect(
+      authService.login({
+        email: 'missing@test.com',
+        password: 'password123',
+      })
+    ).rejects.toThrow(UnauthenticatedError);
+  });
+
   it('phải xoay vòng Refresh Token (Rotation) và thu hồi phiên cũ khi refresh', async () => {
     const validToken = generateRefreshToken({
       userId: 100,

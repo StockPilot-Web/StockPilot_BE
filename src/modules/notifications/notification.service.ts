@@ -1,11 +1,18 @@
 import { Prisma, PrismaClient } from '@prisma/client';
 import { prisma as defaultPrisma } from '../../config/db';
 import { NotFoundError } from '../../common/errors/app-error';
+import { logger } from '../../common/logger';
 import { NotificationListQuery } from './notification.schema';
+import { validPendingRecommendationWhere } from '../pricing/pending-recommendation';
 
 export interface NotificationViewerOptions {
   /** D9: pricing recommendation notifications are owner-only. Defaults to true for backward compatibility. */
   includePricing?: boolean;
+}
+
+function getVietnamStartOfToday(now: Date = new Date()): Date {
+  const vnNow = new Date(now.getTime() + 7 * 3600000);
+  return new Date(Date.UTC(vnNow.getUTCFullYear(), vnNow.getUTCMonth(), vnNow.getUTCDate(), -7, 0, 0, 0));
 }
 
 export class NotificationService {
@@ -17,9 +24,13 @@ export class NotificationService {
       return;
     }
     try {
-      // 1. Đồng bộ cảnh báo rủi ro thực tế (Alerts)
+      // 1. Đồng bộ cảnh báo rủi ro thực tế (Alerts) — ẩn PRICE_ANOMALY với nhân viên không có quyền xem giá vốn (D9)
       const activeAlerts = await this.prisma.alert.findMany({
-        where: { storeId, status: 'OPEN' },
+        where: {
+          storeId,
+          status: 'OPEN',
+          ...(includePricing ? {} : { type: { not: 'PRICE_ANOMALY' } }),
+        },
         orderBy: { riskScore: 'desc' },
         take: 8,
         include: { stockItem: { include: { product: true } } },
@@ -50,7 +61,7 @@ export class NotificationService {
       // 2. Đồng bộ đề xuất giá AI thực tế (Pricing Recommendations) - chỉ dành cho Chủ cửa hàng (D9)
       const pendingPricing = includePricing
         ? await this.prisma.pricingRecommendation.findMany({
-            where: { storeId, status: 'PENDING' },
+            where: validPendingRecommendationWhere(storeId),
             orderBy: { id: 'asc' },
             take: 4,
             include: { stockItem: { include: { product: true } } },
@@ -84,9 +95,22 @@ export class NotificationService {
         }
       }
 
-      // 3. Đồng bộ hóa đơn bán lẻ gần đây (Orders)
+      // 3. Đồng bộ hóa đơn bán lẻ gần đây (Orders — chỉ đồng bộ đơn đã xác nhận/hoàn tất, bỏ qua DRAFT chưa thanh toán và CANCELED)
+      // Nhân viên kho chỉ nhận thông báo đơn trong ca trực hôm nay (giờ VN) hoặc đơn do chính mình tạo.
+      const startOfToday = getVietnamStartOfToday();
       const recentOrders = await this.prisma.order.findMany({
-        where: { storeId },
+        where: {
+          storeId,
+          status: { in: ['CONFIRMED', 'FULFILLED'] },
+          ...(includePricing
+            ? {}
+            : {
+                OR: [
+                  { createdAt: { gte: startOfToday } },
+                  { createdById: userId },
+                ],
+              }),
+        },
         orderBy: { createdAt: 'desc' },
         take: 4,
       });
@@ -134,7 +158,7 @@ export class NotificationService {
         });
       }
     } catch (err) {
-      console.error('Error in syncRealNotifications:', err);
+      logger.error('sync_real_notifications_failed', { storeId, userId, error: err });
     }
   }
 
@@ -148,12 +172,77 @@ export class NotificationService {
 
     const page = query.page || 1;
     const limit = query.limit || 20;
+    const validPricingIds = includePricing && this.prisma.pricingRecommendation?.findMany
+      ? (await this.prisma.pricingRecommendation.findMany({
+          where: validPendingRecommendationWhere(storeId),
+          select: { id: true },
+        })).map((recommendation) => String(recommendation.id))
+      : null;
+    const hiddenPriceAnomalyAlertIds =
+      !includePricing && this.prisma.alert?.findMany
+        ? (
+            (await this.prisma.alert.findMany({
+              where: { storeId, type: 'PRICE_ANOMALY' },
+              select: { id: true },
+            })) || []
+          ).map((alert) => String(alert.id))
+        : [];
+
+    let restrictedOrderIds: string[] = [];
+    if (!includePricing && this.prisma.notification?.findMany && this.prisma.order?.findMany) {
+      const userOrderNotifs =
+        (await this.prisma.notification.findMany({
+          where: { storeId, userId, entityType: 'ORDER' },
+          select: { entityId: true },
+        })) || [];
+      const candidateOrderIds = userOrderNotifs
+        .map((n) => Number(n.entityId))
+        .filter((id) => Number.isInteger(id) && id > 0);
+      if (candidateOrderIds.length > 0) {
+        const startOfToday = getVietnamStartOfToday();
+        const forbiddenOrders =
+          (await this.prisma.order.findMany({
+            where: {
+              storeId,
+              id: { in: candidateOrderIds },
+              createdAt: { lt: startOfToday },
+              OR: [{ createdById: null }, { createdById: { not: userId } }],
+            },
+            select: { id: true },
+          })) || [];
+        restrictedOrderIds = forbiddenOrders.map((o) => String(o.id));
+      }
+    }
+
+    const notClauses: Prisma.NotificationWhereInput[] = [];
+    if (hiddenPriceAnomalyAlertIds.length > 0) {
+      notClauses.push({ entityType: 'ALERT', entityId: { in: hiddenPriceAnomalyAlertIds } });
+    }
+    if (restrictedOrderIds.length > 0) {
+      notClauses.push({ entityType: 'ORDER', entityId: { in: restrictedOrderIds } });
+    }
+
     const where: Prisma.NotificationWhereInput = {
       storeId,
       userId,
       ...(query.isRead !== undefined ? { isRead: query.isRead } : {}),
-      // Hide pricing rows created for non-owners before the D9 fix; NULL entityType rows stay visible.
-      ...(includePricing ? {} : { OR: [{ entityType: null }, { entityType: { not: 'PRICING' } }] }),
+      ...(notClauses.length === 1
+        ? { NOT: notClauses[0] }
+        : notClauses.length > 1
+        ? { AND: notClauses.map((clause) => ({ NOT: clause })) }
+        : {}),
+      // Pricing notifications remain visible only while their recommendation is actionable.
+      ...(validPricingIds
+        ? {
+            OR: [
+              { entityType: null },
+              { entityType: { not: 'PRICING' } },
+              { entityType: 'PRICING', entityId: { in: validPricingIds } },
+            ],
+          }
+        : includePricing
+        ? {}
+        : { OR: [{ entityType: null }, { entityType: { not: 'PRICING' } }] }),
     };
 
     const [items, total] = await Promise.all([

@@ -19,7 +19,7 @@ jest.mock('../src/config/db', () => ({
     inventoryBalance: { findMany: jest.fn() },
     notification: { createMany: jest.fn() },
     auditLog: { create: jest.fn() },
-    aiInteraction: { create: jest.fn(), count: jest.fn(), findMany: jest.fn() },
+    aiInteraction: { create: jest.fn(), count: jest.fn(), findMany: jest.fn(), update: jest.fn() },
     systemSetting: { findUnique: jest.fn() },
     $queryRaw: jest.fn(),
     $transaction: jest.fn((callback) => callback(prisma)),
@@ -293,14 +293,45 @@ describe('Decision Engine role projection and store isolation (D9)', () => {
       expect(prisma.alert.findFirst).toHaveBeenCalledWith({ where: { id: 5, storeId: 2 } });
     });
 
-    it('does not read cost price for the staff alert list', async () => {
+    it('does not read cost price for the staff alert list and excludes PRICE_ANOMALY', async () => {
       await request(app).get('/api/v1/alerts').set(auth(staffToken));
 
       expect(prisma.alert.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
+          where: expect.objectContaining({
+            storeId: 1,
+            type: { not: 'PRICE_ANOMALY' },
+          }),
           include: { stockItem: { select: expect.objectContaining({ costPrice: false }) } },
         })
       );
+    });
+
+    it('blocks WAREHOUSE_STAFF from bypassing PRICE_ANOMALY filter via ?type=PRICE_ANOMALY', async () => {
+      (prisma.alert.findMany as jest.Mock).mockClear();
+      (prisma.alert.count as jest.Mock).mockClear();
+
+      const staffRes = await request(app).get('/api/v1/alerts?type=PRICE_ANOMALY').set(auth(staffToken));
+      expect(staffRes.status).toBe(200);
+      expect(staffRes.body.data).toEqual([]);
+      expect(staffRes.body.pagination.total).toBe(0);
+      expect(prisma.alert.findMany).not.toHaveBeenCalled();
+
+      // SHOP_OWNER can still explicitly filter PRICE_ANOMALY alerts
+      (prisma.alert.count as jest.Mock).mockResolvedValueOnce(1);
+      (prisma.alert.findMany as jest.Mock).mockResolvedValueOnce([
+        { ...openAlert, type: 'PRICE_ANOMALY', message: 'Giá bán cao hơn giá nhập 8.500 đ' },
+      ]);
+      const ownerRes = await request(app).get('/api/v1/alerts?type=PRICE_ANOMALY').set(auth(ownerToken));
+      expect(ownerRes.status).toBe(200);
+      expect(ownerRes.body.data).toHaveLength(1);
+      expect(ownerRes.body.data[0].type).toBe('PRICE_ANOMALY');
+    });
+
+    it('forbids WAREHOUSE_STAFF from acknowledging a PRICE_ANOMALY alert', async () => {
+      (prisma.alert.findFirst as jest.Mock).mockResolvedValueOnce({ ...openAlert, type: 'PRICE_ANOMALY' });
+      const res = await request(app).post('/api/v1/alerts/5/acknowledge').set(auth(staffToken)).send({});
+      expect(res.status).toBe(403);
     });
   });
 
@@ -312,6 +343,7 @@ describe('Decision Engine role projection and store isolation (D9)', () => {
       ['get', '/api/v1/assistant/history'],
       ['post', '/api/v1/assistant/chat'],
       ['post', '/api/v1/assistant/transcribe'],
+      ['delete', '/api/v1/assistant/conversations/conv-1'],
     ] as const)('denies staff %s %s: AI Pilot is owner-only', async (method, url) => {
       const res = await request(app)[method](url).set(auth(staffToken)).send({ question: 'sản phẩm nào sắp hết hàng' });
 
@@ -333,6 +365,12 @@ describe('Decision Engine role projection and store isolation (D9)', () => {
       expect(res.status).toBe(400);
     });
 
+    it.each([{}, { question: '' }, { question: '   ' }, { question: '\n\t' }])('rejects an empty chat question: %j', async (body) => {
+      const res = await request(app).post('/api/v1/assistant/chat').set(auth(ownerToken)).send(body);
+      expect(res.status).toBe(400);
+      expect(res.body.success).toBe(false);
+    });
+
     it('treats a null stockItemId as "no product selected"', async () => {
       const res = await request(app)
         .post('/api/v1/assistant/chat')
@@ -343,19 +381,42 @@ describe('Decision Engine role projection and store isolation (D9)', () => {
       expect(res.body.data.answer).toContain('CẦN NHẬP KHO GẤP');
     });
 
-    it('returns only the caller’s own chat turns', async () => {
+    it('returns only the caller’s own chat turns and keeps conversationId', async () => {
       (prisma.aiInteraction.findMany as jest.Mock).mockResolvedValue([
-        { id: BigInt(9), model: 'StockPilot-Rules-v2', questionText: 'Còn hàng?', responseText: 'Còn 3', status: 'SUCCESS', contextSummaryJson: { feature: 'CHAT', source: 'RULES' }, createdAt: new Date() },
-        { id: BigInt(8), model: 'gpt-test', questionText: 'Gợi ý hành động', responseText: '3 gợi ý', status: 'SUCCESS', contextSummaryJson: { feature: 'SUGGESTIONS', source: 'AI' }, createdAt: new Date() },
-        { id: BigInt(7), model: 'gpt-test', questionText: 'Nên nhập gì?', responseText: 'Nhập sữa', status: 'SUCCESS', contextSummaryJson: { feature: 'CHAT', source: 'AI' }, createdAt: new Date() },
+        { id: BigInt(9), conversationId: 'conv-2', model: 'StockPilot-Rules-v2', questionText: 'Còn hàng?', responseText: 'Còn 3', status: 'SUCCESS', contextSummaryJson: { feature: 'CHAT', source: 'RULES' }, createdAt: new Date() },
+        { id: BigInt(8), conversationId: null, model: 'gpt-test', questionText: 'Gợi ý hành động', responseText: '3 gợi ý', status: 'SUCCESS', contextSummaryJson: { feature: 'SUGGESTIONS', source: 'AI' }, createdAt: new Date() },
+        { id: BigInt(7), conversationId: 'conv-1', model: 'gpt-test', questionText: 'Nên nhập gì?', responseText: 'Nhập sữa', status: 'SUCCESS', contextSummaryJson: { feature: 'CHAT', source: 'AI' }, createdAt: new Date() },
+        { id: BigInt(6), conversationId: 'conv-archived', model: 'gpt-test', questionText: 'Đã xóa?', responseText: 'Ẩn rồi', status: 'SUCCESS', contextSummaryJson: { feature: 'CHAT', source: 'AI', hiddenFromHistory: true }, createdAt: new Date() },
       ]);
 
       const res = await request(app).get('/api/v1/assistant/history').set(auth(ownerToken));
 
       expect(res.status).toBe(200);
-      expect(res.body.data.map((item: { id: string; source: string }) => `${item.id}:${item.source}`)).toEqual(['9:RULES', '7:AI']);
+      expect(res.body.data.map((item: { id: string; source: string; conversationId: string | null }) => `${item.id}:${item.source}:${item.conversationId}`)).toEqual(['9:RULES:conv-2', '7:AI:conv-1']);
       expect(res.body.data[0]).not.toHaveProperty('contextSummaryJson');
       expect((prisma.aiInteraction.findMany as jest.Mock).mock.calls[0][0].where).toEqual({ storeId: 1, userId: 1 });
+    });
+
+    it('archives one conversation from history without deleting ai_interactions rows', async () => {
+      (prisma.aiInteraction.findMany as jest.Mock).mockResolvedValue([
+        { id: BigInt(11), contextSummaryJson: { feature: 'CHAT', source: 'AI' } },
+        { id: BigInt(12), contextSummaryJson: { feature: 'SKU_EXPLAIN', source: 'AI' } },
+      ]);
+      (prisma.aiInteraction.update as jest.Mock).mockResolvedValue({ id: BigInt(11) });
+
+      const res = await request(app).delete('/api/v1/assistant/conversations/conv-1').set(auth(ownerToken));
+
+      expect(res.status).toBe(200);
+      expect(res.body.data.archivedCount).toBe(1);
+      expect(prisma.aiInteraction.findMany).toHaveBeenCalledWith({
+        where: { storeId: 1, userId: 1, conversationId: 'conv-1' },
+        select: { id: true, contextSummaryJson: true },
+      });
+      expect(prisma.aiInteraction.update).toHaveBeenCalledTimes(1);
+      expect(prisma.aiInteraction.update).toHaveBeenCalledWith({
+        where: { id: BigInt(11) },
+        data: { contextSummaryJson: { feature: 'CHAT', source: 'AI', hiddenFromHistory: true } },
+      });
     });
   });
 });

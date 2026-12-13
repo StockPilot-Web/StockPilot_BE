@@ -7,6 +7,7 @@ import {
   canonicalDateToBusinessDateKey,
   toBusinessDateKey,
 } from '../../common/utils/business-date';
+import { ConflictError } from '../../common/errors/app-error';
 
 export interface DailySalesSummaryAggregateRow {
   summaryDate: string; // YYYY-MM-DD
@@ -26,6 +27,8 @@ export function isTransientConflictError(error: unknown): boolean {
   if (!error) return false;
   const err = error as any;
   if (err.code === 'P2034') return true;
+  // A concurrent rebuild of the same range inserted first (delete + createMany): retry recomputes it.
+  if (err.code === 'P2002') return true;
   if (typeof err.message === 'string') {
     const msg = err.message.toLowerCase();
     if (
@@ -258,11 +261,11 @@ export class DailySalesSummaryService {
         }
       }
 
-      // Upsert into DailySalesSummary
+      // Insert into DailySalesSummary
       let processedCount = 0;
       const entries = Array.from(map.values());
 
-      // Deterministic lock ordering: sort by stockItemId asc, then summaryDate asc
+      // Stable insert order (stockItemId, summaryDate)
       entries.sort((a, b) => {
         if (a.stockItemId !== b.stockItemId) {
           return a.stockItemId - b.stockItemId;
@@ -270,49 +273,31 @@ export class DailySalesSummaryService {
         return a.summaryDate.getTime() - b.summaryDate.getTime();
       });
 
-      for (const entry of entries) {
+      // Every row in scope was deleted above and every entry lies inside that scope, so a bulk
+      // insert is equivalent to per-row upserts (9,000 upserts took ~12s on local MySQL).
+      const rowsToCreate = entries.map((entry) => {
         const netSoldQty = entry.grossSoldQty - entry.returnQty;
         const netRevenue = entry.grossRevenue.minus(entry.refundAmount);
-        const grossProfit = netRevenue.minus(entry.cogs).toDecimalPlaces(2);
-
-        await tx.dailySalesSummary.upsert({
-          where: {
-            storeId_stockItemId_summaryDate: {
-              storeId,
-              stockItemId: entry.stockItemId,
-              summaryDate: entry.summaryDate,
-            },
-          },
-          update: {
-            grossSoldQty: entry.grossSoldQty,
-            returnQty: entry.returnQty,
-            netSoldQty,
-            grossRevenue: entry.grossRevenue,
-            refundAmount: entry.refundAmount,
-            netRevenue,
-            cogs: entry.cogs,
-            grossProfit,
-            historicalCostMissingQty: entry.historicalCostMissingQty,
-            orderCount: entry.orderIds.size,
-          },
-          create: {
-            storeId,
-            stockItemId: entry.stockItemId,
-            summaryDate: entry.summaryDate,
-            grossSoldQty: entry.grossSoldQty,
-            returnQty: entry.returnQty,
-            netSoldQty,
-            grossRevenue: entry.grossRevenue,
-            refundAmount: entry.refundAmount,
-            netRevenue,
-            cogs: entry.cogs,
-            grossProfit,
-            historicalCostMissingQty: entry.historicalCostMissingQty,
-            orderCount: entry.orderIds.size,
-          },
-        });
-        processedCount++;
+        return {
+          storeId,
+          stockItemId: entry.stockItemId,
+          summaryDate: entry.summaryDate,
+          grossSoldQty: entry.grossSoldQty,
+          returnQty: entry.returnQty,
+          netSoldQty,
+          grossRevenue: entry.grossRevenue,
+          refundAmount: entry.refundAmount,
+          netRevenue,
+          cogs: entry.cogs,
+          grossProfit: netRevenue.minus(entry.cogs).toDecimalPlaces(2),
+          historicalCostMissingQty: entry.historicalCostMissingQty,
+          orderCount: entry.orderIds.size,
+        };
+      });
+      if (rowsToCreate.length > 0) {
+        await tx.dailySalesSummary.createMany({ data: rowsToCreate });
       }
+      processedCount = rowsToCreate.length;
 
       return {
         processedCount,
@@ -329,7 +314,7 @@ export class DailySalesSummaryService {
         throw error;
       }
     }
-    throw new Error('rebuildDailySalesSummary failed after retries');
+    throw new ConflictError('Không thể hoàn tất đồng bộ tổng hợp doanh số do xung đột đồng thời');
   }
 
   /**

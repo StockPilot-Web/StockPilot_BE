@@ -1,4 +1,5 @@
 import { env } from '../../config/env';
+import { ValidationError } from '../errors/app-error';
 
 const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -25,7 +26,7 @@ function getDateParts(date: Date, timeZone: string) {
   const day = value('day');
 
   if (!year || !month || !day) {
-    throw new Error(`Unable to format business date for timezone ${timeZone}`);
+    throw new ValidationError(`Unable to format business date for timezone ${timeZone}`);
   }
 
   return { year, month, day };
@@ -33,7 +34,7 @@ function getDateParts(date: Date, timeZone: string) {
 
 function parseDateKey(dateKey: string) {
   if (!DATE_KEY_PATTERN.test(dateKey)) {
-    throw new Error(`Invalid business date key: ${dateKey}`);
+    throw new ValidationError(`Invalid business date key: ${dateKey}`);
   }
 
   const [year, month, day] = dateKey.split('-').map(Number);

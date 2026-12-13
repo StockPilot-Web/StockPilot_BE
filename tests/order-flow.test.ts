@@ -21,6 +21,7 @@ jest.mock('../src/config/db', () => ({
     },
     stockMovement: { create: jest.fn() },
     auditLog: { create: jest.fn() },
+    payment: { findFirst: jest.fn().mockResolvedValue(null) },
     $transaction: jest.fn((callback) => callback(prisma)),
   },
 }));

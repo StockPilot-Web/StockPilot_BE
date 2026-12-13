@@ -9,12 +9,16 @@ import {
   importCommitSchema,
   ImportMode,
 } from './import-export.schema';
+import { MAX_PRODUCT_PRICE } from '../products/product.schema';
 import { toDecimal } from '../../common/utils/decimal';
 import { StockLedgerService } from '../inventory/stock-ledger.service';
 import { ConflictError, NotFoundError, ValidationError } from '../../common/errors/app-error';
 import { AuditLogService } from '../../common/services/audit-log.service';
 import { BusinessSyncService } from '../../common/services/business-sync.service';
 import { PricingService } from '../pricing/pricing.service';
+import { validPendingRecommendationWhere } from '../pricing/pending-recommendation';
+import { HistoricalSalesService } from '../historical-sales/historical-sales.service';
+import { loadImportSkuAliases, saveImportSkuAliases } from './sku-alias';
 
 export interface ImportIssue {
   row: number;
@@ -60,6 +64,18 @@ export function sanitizeCsvCell(value: unknown): string {
   return safe;
 }
 
+const SP_CODE_PATTERN = /^SP0*([1-9][0-9]*)$/i;
+
+function canonicalizeSpCode(raw: string): string {
+  const trimmed = raw.trim().toUpperCase();
+  const match = trimmed.match(SP_CODE_PATTERN);
+  return match ? `SP${match[1]}` : trimmed;
+}
+
+function isSpCodeFormat(raw: string): boolean {
+  return SP_CODE_PATTERN.test(raw.trim());
+}
+
 export class ImportExportService {
   private prisma: PrismaClient;
 
@@ -85,61 +101,170 @@ export class ImportExportService {
     const validItems: typeof items = [];
 
     const seenSkusInPayload = new Set<string>();
+    const seenBarcodesInPayload = new Set<string>();
+    const [rawStoreStockItems, rawStoreProducts, skuAliases] = await Promise.all([
+      this.prisma.stockItem.findMany({
+        where: { storeId },
+        select: {
+          id: true,
+          sku: true,
+          name: true,
+          barcode: true,
+          isActive: true,
+          product: { select: { code: true, name: true } },
+        },
+      }),
+      this.prisma.product?.findMany
+        ? this.prisma.product.findMany({
+            where: { storeId },
+            select: { code: true, name: true },
+          })
+        : Promise.resolve([]),
+      loadImportSkuAliases(this.prisma, storeId),
+    ]);
+    const allStoreStockItems = rawStoreStockItems || [];
+    const allStoreProducts = rawStoreProducts || [];
+
+    // Occupied SP<n> slots across all products & stock items of this store (so gaps like SP4, SP5 are filled first, then SP11...)
+    const occupiedSpCodes = new Set<string>();
+    const existingByExactSku = new Map<string, (typeof allStoreStockItems)[number]>();
+    const existingByCanonicalSku = new Map<string, (typeof allStoreStockItems)[number]>();
+    const existingByBarcode = new Map<string, (typeof allStoreStockItems)[number]>();
+
+    for (const s of allStoreStockItems) {
+      if (s.sku) {
+        const upper = s.sku.trim().toUpperCase();
+        const canonical = canonicalizeSpCode(upper);
+        occupiedSpCodes.add(upper);
+        occupiedSpCodes.add(canonical);
+        existingByExactSku.set(upper, s);
+        if (!existingByCanonicalSku.has(canonical)) {
+          existingByCanonicalSku.set(canonical, s);
+        }
+      }
+      if (s.product?.code) {
+        const pUpper = s.product.code.trim().toUpperCase();
+        occupiedSpCodes.add(pUpper);
+        occupiedSpCodes.add(canonicalizeSpCode(pUpper));
+      }
+      if (s.barcode && s.barcode.trim()) {
+        existingByBarcode.set(s.barcode.trim(), s);
+      }
+    }
+    for (const p of allStoreProducts) {
+      if (p.code) {
+        const pUpper = p.code.trim().toUpperCase();
+        occupiedSpCodes.add(pUpper);
+        occupiedSpCodes.add(canonicalizeSpCode(pUpper));
+      }
+    }
+
+    let nextSpCursor = 1;
+    const allocateNextSpCode = (): string => {
+      while (occupiedSpCodes.has(`SP${nextSpCursor}`)) {
+        nextSpCursor++;
+      }
+      const code = `SP${nextSpCursor}`;
+      occupiedSpCodes.add(code);
+      nextSpCursor++;
+      return code;
+    };
+
     const productMetadata = new Map<string, { productName: string; categoryCode: string }>();
     const categoryMetadata = new Map<string, string>();
     const invalidRowIndices = new Set<number>();
     const warningRowIndices = new Set<number>();
+    const resolvedRows: Array<{
+      item: (typeof items)[number];
+      originalSku: string;
+      isExisting: boolean;
+      autoAssignedSp: boolean;
+      matchedStockItem?: (typeof allStoreStockItems)[number];
+    }> = [];
 
     for (let index = 0; index < items.length; index++) {
       const item = items[index];
       const rowNumber = index + 1;
       let hasError = false;
+      const rawSku = (item.sku || '').trim();
+      const rawSkuUpper = rawSku.toUpperCase();
+      const rawProductCode = (item.productCode || rawSku).trim();
+      const rawProductCodeUpper = rawProductCode.toUpperCase();
+      const rawBarcode = (item.barcode || '').trim();
 
-      // 1. Check duplicate SKU within payload
-      const normalizedSku = item.sku.trim().toUpperCase();
-      if (seenSkusInPayload.has(normalizedSku)) {
+      // 1. Check duplicate SKU / Barcode within payload
+      if (isStockMode && !rawSkuUpper) {
         issues.push({
           row: rowNumber,
           sku: item.sku,
           field: 'sku',
           severity: 'ERROR',
-          message: `Mã SP ${item.sku} bị trùng lặp trong danh sách tải lên`,
+          message: `${mode} requires an existing SKU; row #${rowNumber} has an empty SKU`,
         });
         hasError = true;
         invalidRowIndices.add(rowNumber);
-      } else {
-        seenSkusInPayload.add(normalizedSku);
+      } else if (rawSkuUpper) {
+        if (seenSkusInPayload.has(rawSkuUpper)) {
+          issues.push({
+            row: rowNumber,
+            sku: rawSku,
+            field: 'sku',
+            severity: 'ERROR',
+            message: `Mã SP ${rawSku} bị trùng lặp trong danh sách tải lên`,
+          });
+          hasError = true;
+          invalidRowIndices.add(rowNumber);
+        } else {
+          seenSkusInPayload.add(rawSkuUpper);
+        }
       }
 
-      const normalizedProductCode = item.productCode.trim().toUpperCase();
+      if (rawBarcode) {
+        if (seenBarcodesInPayload.has(rawBarcode)) {
+          issues.push({
+            row: rowNumber,
+            sku: rawSku,
+            field: 'barcode',
+            severity: 'ERROR',
+            message: `Mã vạch ${rawBarcode} bị trùng lặp trong danh sách tải lên`,
+          });
+          hasError = true;
+          invalidRowIndices.add(rowNumber);
+        } else {
+          seenBarcodesInPayload.add(rawBarcode);
+        }
+      }
+
       const normalizedCategoryCode = item.categoryCode.trim().toUpperCase();
-      const existingProductMetadata = productMetadata.get(normalizedProductCode);
-      if (
-        existingProductMetadata &&
-        (existingProductMetadata.productName !== item.productName.trim() ||
-          existingProductMetadata.categoryCode !== normalizedCategoryCode)
-      ) {
-        issues.push({
-          row: rowNumber,
-          sku: item.sku,
-          field: 'productCode',
-          severity: 'ERROR',
-          message: `Conflicting product metadata for productCode ${item.productCode}`,
-        });
-        hasError = true;
-        invalidRowIndices.add(rowNumber);
-      } else {
-        productMetadata.set(normalizedProductCode, {
-          productName: item.productName.trim(),
-          categoryCode: normalizedCategoryCode,
-        });
+      if (rawProductCodeUpper) {
+        const existingProductMetadata = productMetadata.get(rawProductCodeUpper);
+        if (
+          existingProductMetadata &&
+          (existingProductMetadata.productName !== item.productName.trim() ||
+            existingProductMetadata.categoryCode !== normalizedCategoryCode)
+        ) {
+          issues.push({
+            row: rowNumber,
+            sku: rawSku,
+            field: 'productCode',
+            severity: 'ERROR',
+            message: `Conflicting product metadata for productCode ${rawProductCode}`,
+          });
+          hasError = true;
+          invalidRowIndices.add(rowNumber);
+        } else if (!hasError) {
+          productMetadata.set(rawProductCodeUpper, {
+            productName: item.productName.trim(),
+            categoryCode: normalizedCategoryCode,
+          });
+        }
       }
 
       const existingCategoryName = categoryMetadata.get(normalizedCategoryCode);
       if (existingCategoryName && existingCategoryName !== item.categoryName.trim()) {
         issues.push({
           row: rowNumber,
-          sku: item.sku,
+          sku: rawSku,
           field: 'categoryCode',
           severity: 'ERROR',
           message: `Conflicting category metadata for categoryCode ${item.categoryCode}`,
@@ -150,11 +275,97 @@ export class ImportExportService {
         categoryMetadata.set(normalizedCategoryCode, item.categoryName.trim());
       }
 
-      // 2. Validate price relationship (Warning)
-      if (!isStockMode && item.sellingPrice < item.costPrice) {
+      const rawIsSpCode = Boolean(rawSku && isSpCodeFormat(rawSku));
+      const matchedByExactSku = rawSkuUpper ? existingByExactSku.get(rawSkuUpper) : undefined;
+      const matchedByCanonicalSp = rawIsSpCode ? existingByCanonicalSku.get(canonicalizeSpCode(rawSkuUpper)) : undefined;
+      const aliasedSp = rawSkuUpper ? skuAliases[rawSkuUpper] : undefined;
+      const matchedByAlias = aliasedSp
+        ? (existingByExactSku.get(aliasedSp) ?? existingByCanonicalSku.get(aliasedSp))
+        : undefined;
+      const matchedBySku = matchedByExactSku ?? matchedByCanonicalSp ?? matchedByAlias;
+      const matchedByBarcode = rawBarcode ? existingByBarcode.get(rawBarcode) : undefined;
+
+      // Determine whether this row updates/matches an existing DB item or adds a new item
+      let isExisting = false;
+      let matchedStockItem: (typeof allStoreStockItems)[number] | undefined;
+
+      if (isStockMode) {
+        matchedStockItem = matchedBySku;
+        isExisting = Boolean(matchedStockItem);
+      } else if (mode === 'UPSERT_METADATA') {
+        matchedStockItem = matchedBySku;
+        isExisting = Boolean(matchedStockItem);
+      } else {
+        // CREATE_ONLY:
+        // - For explicit custom (non-SP) SKUs without autoAssignSpCodes, matching an existing SKU in DB means it already exists.
+        // - For SP<n> codes or Web auto-assign imports, only treat as existing if barcode matches OR same product name on that SP<n>;
+        //   if an uploaded file numbered new products SP1, SP2... while SP1 in DB is a different product, treat it as a NEW product
+        //   and assign the next free SP<n> slot (filling gaps first, then continuing after max).
+        const incomingNameLower = item.productName.trim().toLowerCase();
+        const sameProductOnMatchedSku =
+          matchedBySku &&
+          (!matchedBySku.name ||
+            matchedBySku.name.trim().toLowerCase() === incomingNameLower ||
+            (matchedBySku.product?.name && matchedBySku.product.name.trim().toLowerCase() === incomingNameLower));
+
+        if (matchedByBarcode) {
+          matchedStockItem = matchedByBarcode;
+          isExisting = true;
+        } else if (matchedBySku && (!parsedInput.autoAssignSpCodes && !rawIsSpCode ? true : sameProductOnMatchedSku)) {
+          matchedStockItem = matchedBySku;
+          isExisting = true;
+        } else {
+          isExisting = false;
+        }
+      }
+
+      // 2. Selling price must be > 0 for a new SKU (a 0 price sells for free at the POS)
+      if (!isStockMode && !isExisting && !(Number(item.sellingPrice) > 0)) {
         issues.push({
           row: rowNumber,
-          sku: item.sku,
+          sku: rawSku,
+          field: 'sellingPrice',
+          severity: 'ERROR',
+          message: `Mã SP ${rawSku || `#${rowNumber}`} mới phải có giá bán lớn hơn 0`,
+        });
+        hasError = true;
+        invalidRowIndices.add(rowNumber);
+      }
+
+      // 2b. Cap costPrice and sellingPrice at MAX_PRODUCT_PRICE (1,000,000,000 đ) to prevent barcode paste / column-shift corruption
+      if (item.costPrice !== undefined && item.costPrice > MAX_PRODUCT_PRICE) {
+        issues.push({
+          row: rowNumber,
+          sku: rawSku,
+          field: 'costPrice',
+          severity: 'ERROR',
+          message: `Giá vốn (${item.costPrice.toLocaleString('vi-VN')} đ) vượt quá giới hạn tối đa 1.000.000.000 đ — kiểm tra lại nếu lệch cột mã vạch`,
+        });
+        hasError = true;
+        invalidRowIndices.add(rowNumber);
+      }
+      if (item.sellingPrice !== undefined && item.sellingPrice > MAX_PRODUCT_PRICE) {
+        issues.push({
+          row: rowNumber,
+          sku: rawSku,
+          field: 'sellingPrice',
+          severity: 'ERROR',
+          message: `Giá bán (${item.sellingPrice.toLocaleString('vi-VN')} đ) vượt quá giới hạn tối đa 1.000.000.000 đ — kiểm tra lại nếu lệch cột mã vạch`,
+        });
+        hasError = true;
+        invalidRowIndices.add(rowNumber);
+      }
+
+      // 3. Validate price relationship (Warning)
+      if (
+        !isStockMode &&
+        item.sellingPrice !== undefined &&
+        item.costPrice !== undefined &&
+        item.sellingPrice < item.costPrice
+      ) {
+        issues.push({
+          row: rowNumber,
+          sku: rawSku,
           field: 'sellingPrice',
           severity: 'WARNING',
           message: `Cảnh báo: Giá bán (${item.sellingPrice}) nhỏ hơn giá vốn (${item.costPrice})`,
@@ -162,22 +373,61 @@ export class ImportExportService {
         warningRowIndices.add(rowNumber);
       }
 
-      if (!hasError) {
-        validItems.push(item);
+      let finalSku = rawSku;
+      let finalProductCode = rawProductCode || rawSku;
+      let autoAssignedSp = false;
+
+      if (isExisting && matchedStockItem) {
+        finalSku = matchedStockItem.sku;
+        finalProductCode = isStockMode
+          ? rawProductCode || matchedStockItem.product?.code || matchedStockItem.sku
+          : rawProductCode && rawProductCodeUpper !== rawSkuUpper
+          ? rawProductCode
+          : matchedStockItem.product?.code || matchedStockItem.sku;
+      } else if (!isStockMode && !hasError) {
+        const canonicalRawSp = rawIsSpCode ? canonicalizeSpCode(rawSkuUpper) : '';
+        const shouldAutoAssignSp =
+          Boolean(parsedInput.autoAssignSpCodes) ||
+          !rawSku ||
+          (rawIsSpCode && (occupiedSpCodes.has(canonicalRawSp) || occupiedSpCodes.has(rawSkuUpper)));
+
+        if (shouldAutoAssignSp) {
+          const assignedSp = allocateNextSpCode();
+          finalSku = assignedSp;
+          finalProductCode = assignedSp;
+          autoAssignedSp = true;
+        } else {
+          const reservedCode = rawIsSpCode ? canonicalRawSp : rawSkuUpper;
+          occupiedSpCodes.add(reservedCode);
+          if (rawIsSpCode) {
+            finalSku = canonicalRawSp;
+            finalProductCode = rawProductCode && rawProductCodeUpper !== rawSkuUpper ? rawProductCode : canonicalRawSp;
+          }
+        }
       }
+
+      const resolvedItem = {
+        ...item,
+        sku: finalSku,
+        productCode: finalProductCode,
+      };
+
+      if (!hasError) {
+        validItems.push(resolvedItem);
+      }
+
+      resolvedRows.push({
+        item: resolvedItem,
+        originalSku: rawSku,
+        isExisting,
+        autoAssignedSp,
+        matchedStockItem,
+      });
     }
 
-    // 3. Check existing SKUs in database
-    const existingStockItems = await this.prisma.stockItem.findMany({
-      where: {
-        storeId,
-        sku: { in: Array.from(seenSkusInPayload) },
-      },
-      select: { id: true, sku: true, isActive: true, product: { select: { code: true } } },
-    });
-
-    const existingSkuSet = new Set(existingStockItems.map((s) => s.sku.toUpperCase()));
-    const inactiveSkuSet = new Set(existingStockItems.filter((s) => s.isActive === false).map((s) => s.sku.toUpperCase()));
+    const existingStockItems = resolvedRows
+      .map((r) => r.matchedStockItem)
+      .filter((s): s is NonNullable<typeof s> => Boolean(s && typeof s.id === 'number'));
 
     // Stock modes: current quantity in the target warehouse, so the preview can show the variance.
     const currentQuantityBySku = new Map<string, number>();
@@ -194,46 +444,47 @@ export class ImportExportService {
         existingStockItems.forEach((s) => currentQuantityBySku.set(s.sku.toUpperCase(), quantityById.get(s.id) ?? 0));
       }
     }
-    const existingSkuProductCode = new Map(
-      existingStockItems
-        .filter((s: any) => s.product?.code)
-        .map((s: any) => [s.sku.toUpperCase(), s.product.code.toUpperCase()])
-    );
-    const previewItems = items.map((item, idx) => {
+
+    const previewItems = resolvedRows.map((entry, idx) => {
+      const { item, originalSku, isExisting, autoAssignedSp, matchedStockItem } = entry;
       const normalizedSku = item.sku.trim().toUpperCase();
-      const isExisting = existingSkuSet.has(normalizedSku);
-      const existingProductCode = existingSkuProductCode.get(normalizedSku);
-      if (!isStockMode && existingProductCode && existingProductCode !== item.productCode.trim().toUpperCase()) {
+      const existingProductCode = matchedStockItem?.product?.code?.toUpperCase();
+      if (
+        !isStockMode &&
+        isExisting &&
+        existingProductCode &&
+        existingProductCode !== item.productCode.trim().toUpperCase()
+      ) {
         issues.push({
           row: idx + 1,
-          sku: item.sku,
+          sku: originalSku || item.sku,
           field: 'productCode',
           severity: 'ERROR',
-          message: `SKU_PRODUCT_MISMATCH: SKU ${item.sku} belongs to product ${existingProductCode}, not ${item.productCode}`,
+          message: `SKU_PRODUCT_MISMATCH: SKU ${originalSku || item.sku} belongs to product ${existingProductCode}, not ${item.productCode}`,
         });
         invalidRowIndices.add(idx + 1);
       }
       if (isExisting && mode === 'CREATE_ONLY') {
         issues.push({
           row: idx + 1,
-          sku: item.sku,
+          sku: originalSku || item.sku,
           field: 'sku',
           severity: 'WARNING',
-          message: `Mã SP ${item.sku} đã tồn tại trong hệ thống (Chế độ CREATE_ONLY sẽ bỏ qua cập nhật)`,
+          message: `Mã SP ${originalSku || item.sku} đã tồn tại trong hệ thống (Chế độ CREATE_ONLY sẽ bỏ qua cập nhật)`,
         });
         warningRowIndices.add(idx + 1);
       }
-      if (!isExisting && (mode === 'ADJUST_STOCK' || mode === 'REPLACE_STOCK')) {
+      if (!isExisting && (mode === 'ADJUST_STOCK' || mode === 'REPLACE_STOCK') && !invalidRowIndices.has(idx + 1)) {
         issues.push({
           row: idx + 1,
-          sku: item.sku,
+          sku: originalSku || item.sku,
           field: 'sku',
           severity: 'ERROR',
-          message: `${mode} requires an existing SKU; ${item.sku} was not found`,
+          message: `${mode} requires an existing SKU; ${originalSku || item.sku} was not found`,
         });
         invalidRowIndices.add(idx + 1);
       }
-      if (isExisting && isStockMode && inactiveSkuSet.has(normalizedSku)) {
+      if (isExisting && isStockMode && matchedStockItem?.isActive === false) {
         issues.push({
           row: idx + 1,
           sku: item.sku,
@@ -246,6 +497,8 @@ export class ImportExportService {
       return {
         row: idx + 1,
         ...item,
+        ...(originalSku && originalSku.toUpperCase() !== normalizedSku ? { originalSku } : {}),
+        autoAssignedSp,
         isExistingInDb: isExisting,
         ...(isStockMode && currentQuantityBySku.has(normalizedSku)
           ? { currentQuantity: currentQuantityBySku.get(normalizedSku) }
@@ -257,14 +510,22 @@ export class ImportExportService {
     const invalidRowsCount = invalidRowIndices.size;
     const warningRowsCount = warningRowIndices.size;
 
+    const finalItemsToSave = resolvedRows.map((entry) => ({
+      ...entry.item,
+      sku: entry.item.sku.trim(),
+      productCode: entry.item.productCode.trim(),
+      categoryCode: entry.item.categoryCode.trim(),
+      ...(entry.autoAssignedSp ? { autoAssignedSp: true } : {}),
+      ...(entry.autoAssignedSp &&
+      entry.originalSku &&
+      entry.originalSku.trim().toUpperCase() !== entry.item.sku.trim().toUpperCase()
+        ? { originalSku: entry.originalSku.trim() }
+        : {}),
+    }));
+
     // 4. Compute canonical SHA-256 payload hash
     const payloadJsonToSave = {
-      items: items.map((i) => ({
-        ...i,
-        sku: i.sku.trim(),
-        productCode: i.productCode.trim(),
-        categoryCode: i.categoryCode.trim(),
-      })),
+      items: finalItemsToSave,
       mode: mode || 'CREATE_ONLY',
       warehouseId: parsedInput.warehouseId ?? null,
     };
@@ -293,7 +554,7 @@ export class ImportExportService {
     });
 
     // Create item checkpoints for resilient chunked processing & idempotency
-    const jobItemsData = items.map((item, idx) => ({
+    const jobItemsData = finalItemsToSave.map((item, idx) => ({
       importJobId: job.id,
       rowNumber: idx + 1,
       sku: item.sku.trim(),
@@ -487,6 +748,7 @@ export class ImportExportService {
       let updatedSkus = 0;
       let skippedSkus = 0;
       let failedRowsCount = 0;
+      const committedSkuAliases: Array<{ externalSku: string; canonicalSku: string }> = [];
 
       for (let i = 0; i < itemsToProcess.length; i += chunkSize) {
         const chunk = itemsToProcess.slice(i, i + chunkSize);
@@ -513,15 +775,40 @@ export class ImportExportService {
             }
 
             try {
-              // Check existing SKU
-              const existingSku = await tx.stockItem.findUnique({
+              // Check existing SKU (and if an auto-assigned SP<n> slot was concurrently taken between preview & commit, bump to next free SP<n>)
+              let targetSku = item.sku.trim();
+              let targetProductCode = (item.productCode || targetSku).trim();
+              let existingSku = await tx.stockItem.findUnique({
                 where: {
                   storeId_sku: {
                     storeId,
-                    sku: item.sku.trim(),
+                    sku: targetSku,
                   },
                 },
               });
+
+              if (existingSku && (item as any).autoAssignedSp && (mode === 'CREATE_ONLY' || mode === 'UPSERT_METADATA')) {
+                const [takenSkus, takenProducts] = await Promise.all([
+                  tx.stockItem.findMany({ where: { storeId }, select: { sku: true } }),
+                  tx.product?.findMany ? tx.product.findMany({ where: { storeId }, select: { code: true } }) : Promise.resolve([]),
+                ]);
+                const taken = new Set<string>();
+                (takenSkus || []).forEach((s) => {
+                  taken.add(s.sku.trim().toUpperCase());
+                  taken.add(canonicalizeSpCode(s.sku));
+                });
+                (takenProducts || []).forEach((p) => {
+                  taken.add(p.code.trim().toUpperCase());
+                  taken.add(canonicalizeSpCode(p.code));
+                });
+                let n = 1;
+                while (taken.has(`SP${n}`)) n++;
+                targetSku = `SP${n}`;
+                targetProductCode = targetSku;
+                item.sku = targetSku;
+                item.productCode = targetProductCode;
+                existingSku = null;
+              }
 
               if (existingSku && mode === 'CREATE_ONLY') {
                 skippedSkus++;
@@ -593,8 +880,9 @@ export class ImportExportService {
                     data: {
                       name: item.productName.trim(),
                       barcode: item.barcode || existingSku.barcode,
-                      costPrice: toDecimal(item.costPrice),
-                      sellingPrice: toDecimal(item.sellingPrice),
+                      // Empty or 0 price cells keep the current price instead of overwriting it.
+                      ...(item.costPrice !== undefined ? { costPrice: toDecimal(item.costPrice) } : {}),
+                      ...(Number(item.sellingPrice) > 0 ? { sellingPrice: toDecimal(Number(item.sellingPrice)) } : {}),
                       minStockLevel: item.minStockLevel,
                       maxStockLevel: item.maxStockLevel,
                     },
@@ -630,14 +918,20 @@ export class ImportExportService {
                       sku: item.sku.trim(),
                       name: item.productName.trim(),
                       barcode: item.barcode,
-                      costPrice: toDecimal(item.costPrice),
-                      sellingPrice: toDecimal(item.sellingPrice),
+                      costPrice: toDecimal(item.costPrice ?? 0),
+                      sellingPrice: toDecimal(item.sellingPrice ?? 0),
                       minStockLevel: item.minStockLevel,
                       maxStockLevel: item.maxStockLevel,
                     },
                   });
                   stockItemId = created.id;
                   createdSkus++;
+                  if ((item as any).originalSku) {
+                    committedSkuAliases.push({
+                      externalSku: String((item as any).originalSku),
+                      canonicalSku: targetSku,
+                    });
+                  }
                 }
               }
 
@@ -788,6 +1082,10 @@ export class ImportExportService {
         });
       });
 
+      // Save external SKU -> SP<n> aliases before relinking historical sales so KiotViet/Sapo
+      // sales history or stock-take files using the original SKU match SP<n> automatically.
+      await saveImportSkuAliases(this.prisma, storeId, committedSkuAliases);
+
       // Post-commit: imported prices, thresholds, and stock levels change the Decision Engine inputs.
       // Fire-and-forget and isolated: the import has committed, so a trigger failure must not fail it.
       BusinessSyncService.fireAndForget(this.prisma, async (sync) => {
@@ -795,10 +1093,22 @@ export class ImportExportService {
           where: { importJobId: job.id, status: 'COMPLETED', stockItemId: { not: null } },
           select: { stockItemId: true },
         });
-        await sync.syncAfterInventoryMovement(
+        const importedStockItemIds = importedItems.map((item) => item.stockItemId as number);
+        await sync.syncAfterInventoryMovement(storeId, importedStockItemIds);
+
+        // Historical sales may have been imported before the product catalog. Once the SKU exists,
+        // attach those rows and rebuild the affected historical date range so every sold product
+        // contributes to DailySalesSummary and the Decision Engine.
+        const relinked = await new HistoricalSalesService(this.prisma).relinkUnmatchedHistoricalSales(
           storeId,
-          importedItems.map((item) => item.stockItemId as number)
+          importedStockItemIds
         );
+        if (relinked.relinkedCount > 0 && relinked.from && relinked.to) {
+          await sync.syncAfterHistoricalImport(storeId, relinked.stockItemIds, {
+            from: relinked.from,
+            to: relinked.to,
+          });
+        }
       });
 
       return result;
@@ -1047,6 +1357,7 @@ export class ImportExportService {
    * Export Decision Engine Reports as CSV
    */
   async exportDecisionReportCsv(storeId: number): Promise<string> {
+    const now = new Date();
     const stockItems = await this.prisma.stockItem.findMany({
       where: { storeId, isActive: true },
       include: {
@@ -1056,7 +1367,7 @@ export class ImportExportService {
           where: { status: { in: ['OPEN', 'ACKNOWLEDGED'] } },
         },
         pricingRecommendations: {
-          where: { status: 'PENDING' },
+          where: validPendingRecommendationWhere(storeId, now),
         },
       },
       orderBy: { sku: 'asc' },
@@ -1108,9 +1419,12 @@ export class ImportExportService {
   /**
    * Export Alerts as CSV
    */
-  async exportAlertsCsv(storeId: number): Promise<string> {
+  async exportAlertsCsv(storeId: number, role?: string): Promise<string> {
     const alerts = await this.prisma.alert.findMany({
-      where: { storeId },
+      where: {
+        storeId,
+        ...(role === 'WAREHOUSE_STAFF' ? { type: { not: 'PRICE_ANOMALY' } } : {}),
+      },
       include: { stockItem: true },
       orderBy: [{ severity: 'desc' }, { openedAt: 'desc' }],
     });
@@ -1158,6 +1472,7 @@ export class ImportExportService {
    */
   async exportPricingRecommendationsCsv(storeId: number): Promise<string> {
     const recs = await this.prisma.pricingRecommendation.findMany({
+      // This endpoint intentionally exports the complete store history, including expired and old-engine rows.
       where: { storeId },
       include: { stockItem: true },
       orderBy: { createdAt: 'desc' },

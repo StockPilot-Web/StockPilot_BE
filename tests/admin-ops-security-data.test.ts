@@ -260,8 +260,24 @@ describe('Store data export (C2, owner only)', () => {
     db.product.findMany.mockResolvedValue([{ id: 7, storeId: 1, name: 'Dầu ăn Neptune 1L' }]);
   });
 
-  it('downloads a JSON file scoped to the owner’s store, without secrets', async () => {
-    const res = await request(app).get('/api/v1/store-data/export').set({ Authorization: `Bearer ${ownerToken}` });
+  it('downloads an xlsx by default and JSON on request, scoped to the owner’s store, without secrets', async () => {
+    const xlsx = await request(app)
+      .get('/api/v1/store-data/export')
+      .set({ Authorization: `Bearer ${ownerToken}` })
+      .buffer(true)
+      .parse((r, cb) => {
+        const chunks: Buffer[] = [];
+        r.on('data', (c: Buffer) => chunks.push(c));
+        r.on('end', () => cb(null, Buffer.concat(chunks)));
+      });
+    expect(xlsx.status).toBe(200);
+    expect(xlsx.headers['content-type']).toContain('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    expect(xlsx.headers['content-disposition']).toMatch(/attachment; filename="stockpilot-store-a-\d{4}-\d{2}-\d{2}\.xlsx"/);
+    expect(xlsx.body.subarray(0, 2).toString()).toBe('PK');
+    expect(xlsx.body.includes('xl/worksheets/sheet1.xml')).toBe(true);
+    expect((await request(app).get('/api/v1/store-data/export?format=csv').set({ Authorization: `Bearer ${ownerToken}` })).status).toBe(400);
+
+    const res = await request(app).get('/api/v1/store-data/export?format=json').set({ Authorization: `Bearer ${ownerToken}` });
     expect(res.status).toBe(200);
     expect(res.headers['content-disposition']).toMatch(/attachment; filename="stockpilot-store-a-\d{4}-\d{2}-\d{2}\.json"/);
     const body = JSON.parse(res.text);

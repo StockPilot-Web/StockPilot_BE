@@ -6,6 +6,7 @@ import { classifyRisk } from '../../src/modules/decision-engine/risk-classificat
 import { EngineConfigService } from '../../src/modules/decision-engine/engine-config.service';
 import { DecisionEngineService } from '../../src/modules/decision-engine/decision-engine.service';
 import { DECISION_ENGINE_VERSION, DEFAULT_ENGINE_CONFIG } from '../../src/modules/decision-engine/engine-defaults';
+import { evaluatePriceAnomaly } from '../../src/modules/decision-engine/price-anomaly';
 
 function series(quantities: number[]): DailySalesSummaryAggregateRow[] {
   return quantities.map((qty, index) => ({
@@ -250,6 +251,20 @@ describe('Decision Engine V2 - pricing invariants', () => {
       trend: 'DOWN' as const,
     };
     expect(pricingEvaluator.evaluatePricing(input)).toEqual(pricingEvaluator.evaluatePricing(input));
+  });
+});
+
+describe('Price anomaly review signal', () => {
+  it('flags a severe markup without inventing a replacement selling price', () => {
+    const result = evaluatePriceAnomaly({ costPrice: 1_000, sellingPrice: 1_000_000, maxCostMarkupPct: 1_000 });
+
+    expect(result).toMatchObject({ isAnomaly: true, severity: 'CRITICAL', markupPct: 99_900 });
+    expect(result.thresholdPrice).toBe(11_000);
+  });
+
+  it('does not flag a valid configured markup or missing cost price', () => {
+    expect(evaluatePriceAnomaly({ costPrice: 1_000, sellingPrice: 11_000, maxCostMarkupPct: 1_000 }).isAnomaly).toBe(false);
+    expect(evaluatePriceAnomaly({ costPrice: 0, sellingPrice: 1_000_000, maxCostMarkupPct: 1_000 }).isAnomaly).toBe(false);
   });
 });
 

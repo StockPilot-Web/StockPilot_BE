@@ -1,3 +1,5 @@
+import os from 'os';
+import path from 'path';
 import dotenv from 'dotenv';
 import { z } from 'zod';
 
@@ -96,7 +98,7 @@ const envSchema = z
     JWT_REFRESH_SECRET: z.string().optional(),
     JWT_REFRESH_EXPIRES_IN: z.string().default('7d'),
     CORS_ORIGIN: z.string().default('*'),
-    TENANT_ROOT_DOMAIN: z.string().default('stockpilot.vn'),
+    TENANT_ROOT_DOMAIN: z.string().default('stockpilot.name.vn'),
     TENANT_SUBDOMAIN_REQUIRED: z.preprocess(parseOptionalBoolean, z.boolean().optional()),
     PUBLIC_API_URL: z.string().optional(),
     PAYMENT_CONFIG_ENCRYPTION_KEY: z.string().optional(),
@@ -110,6 +112,9 @@ const envSchema = z
     GENERAL_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(300),
     AUTH_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60 * 1000),
     AUTH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(10),
+    // Account creation (/auth/send-register-otp, /auth/register): requests per IP per window, each endpoint.
+    SIGNUP_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60 * 60 * 1000),
+    SIGNUP_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(6),
     REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
     KEEP_ALIVE_TIMEOUT_MS: z.coerce.number().int().positive().default(65_000),
     HEADERS_TIMEOUT_MS: z.coerce.number().int().positive().default(66_000),
@@ -130,16 +135,25 @@ const envSchema = z
     GEMINI_MODEL: z.string().default('gemini-3.5-flash'),
     GEMINI_BASE_URL: z.string().url().default('https://generativelanguage.googleapis.com/v1beta/openai'),
     NVIDIA_API_KEY: z.preprocess((value) => (value === '' ? undefined : value), z.string().optional()),
-    NVIDIA_MODEL: z.string().default('mistralai/mistral-large-4-1t-a52b'),
+    NVIDIA_MODEL: z.string().default('thinkingmachines/inkling-2-mini'),
     NVIDIA_BASE_URL: z.string().url().default('https://integrate.api.nvidia.com/v1'),
     AI_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120_000).default(30_000),
     AI_ENABLED: z.preprocess((value) => (value === '' ? undefined : value), z.enum(['true', 'false']).optional()),
     GROQ_API_KEY: z.preprocess((value) => (value === '' ? undefined : value), z.string().optional()),
     GROQ_WHISPER_MODEL: z.string().default('whisper-large-v3'),
-    AI_STORAGE_ROOT: z.string().default('D:/AI_Memory'),
+    AI_STORAGE_ROOT: z.string().default(
+      process.env.NODE_ENV === 'test'
+        ? path.join(os.tmpdir(), 'stockpilot-ai-memory')
+        : './data'
+    ),
     AI_MAX_STORAGE_GB: z.coerce.number().positive().default(100),
-    AI_SQLITE_DB_PATH: z.string().default('D:/AI_Memory/db/ai-brain.sqlite'),
+    AI_SQLITE_DB_PATH: z.string().default(
+      process.env.NODE_ENV === 'test'
+        ? path.join(os.tmpdir(), 'stockpilot-ai-memory', 'db', 'ai-brain.sqlite')
+        : './data/ai-brain.sqlite'
+    ),
     GEMINI_EMBEDDING_MODEL: z.string().default('models/gemini-embedding-001'),
+    TURNSTILE_SECRET_KEY: z.preprocess((value) => (value === '' ? undefined : value), z.string().optional()),
   })
   .refine(
     (data) => {
@@ -190,12 +204,24 @@ if (!parsedEnv.success) {
   process.exit(1);
 }
 
+if (parsedEnv.data.NODE_ENV !== 'test') {
+  const requiredRuntimeSecrets = [
+    ['DATABASE_URL', parsedEnv.data.DATABASE_URL],
+    ['JWT_SECRET', parsedEnv.data.JWT_SECRET],
+    ['JWT_REFRESH_SECRET', parsedEnv.data.JWT_REFRESH_SECRET],
+    ['PAYMENT_CONFIG_ENCRYPTION_KEY', parsedEnv.data.PAYMENT_CONFIG_ENCRYPTION_KEY],
+  ].filter(([, value]) => !value);
+
+  if (requiredRuntimeSecrets.length > 0) {
+    process.stderr.write(`Missing required runtime environment variables: ${requiredRuntimeSecrets.map(([name]) => name).join(', ')}\n`);
+    process.exit(1);
+  }
+}
+
 export const env = {
   ...parsedEnv.data,
-  DATABASE_URL: parsedEnv.data.DATABASE_URL || 'mysql://root:password@127.0.0.1:3306/stockpilot',
-  JWT_SECRET: parsedEnv.data.JWT_SECRET || 'stockpilot-secret-jwt-key-2026',
-  JWT_REFRESH_SECRET: parsedEnv.data.JWT_REFRESH_SECRET || 'stockpilot-secret-refresh-key-2026',
-  PAYMENT_CONFIG_ENCRYPTION_KEY:
-    parsedEnv.data.PAYMENT_CONFIG_ENCRYPTION_KEY ||
-    '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+  DATABASE_URL: parsedEnv.data.DATABASE_URL || '',
+  JWT_SECRET: parsedEnv.data.JWT_SECRET || '',
+  JWT_REFRESH_SECRET: parsedEnv.data.JWT_REFRESH_SECRET || '',
+  PAYMENT_CONFIG_ENCRYPTION_KEY: parsedEnv.data.PAYMENT_CONFIG_ENCRYPTION_KEY || '',
 };

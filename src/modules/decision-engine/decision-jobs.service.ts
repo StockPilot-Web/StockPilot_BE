@@ -7,9 +7,12 @@ import { DbLeaseService } from '../../common/services/db-lease.service';
 import { addBusinessDays, businessDateKeyToDate, toBusinessDateKey } from '../../common/utils/business-date';
 import { DailySalesSummaryService } from '../daily-sales-summary/daily-sales-summary.service';
 import { DecisionEngineService } from './decision-engine.service';
+import { HistoricalSalesService } from '../historical-sales/historical-sales.service';
 
 /** Snapshots older than this are pruned by the nightly job; active SKUs get a fresh one every night. */
 export const DECISION_SNAPSHOT_RETENTION_DAYS = 90;
+/** Registration OTPs expired longer than 1 day are pruned during nightly cleanup. */
+export const REGISTRATION_OTP_RETENTION_HOURS = 24;
 
 const NIGHTLY_LEASE = 'decision-nightly';
 const NIGHTLY_LEASE_TTL_MS = 2 * 60 * 60 * 1000;
@@ -26,6 +29,7 @@ export interface NightlyRunReport {
   failedSkus: number;
   expiredRecommendations: number;
   prunedSnapshots: number;
+  prunedExpiredOtps?: number;
   durationMs: number;
 }
 
@@ -39,7 +43,8 @@ export class DecisionJobsService {
     private readonly prisma: PrismaClient = defaultPrisma,
     private readonly engine: DecisionEngineService = new DecisionEngineService(prisma),
     private readonly summaries: DailySalesSummaryService = new DailySalesSummaryService(prisma),
-    private readonly leases: DbLeaseService = new DbLeaseService(prisma)
+    private readonly leases: DbLeaseService = new DbLeaseService(prisma),
+    private readonly history: Pick<HistoricalSalesService, 'relinkUnmatchedHistoricalSales'> = new HistoricalSalesService(prisma)
   ) {}
 
   /** Owner-triggered, bounded recalculation. Rejects with 409 while another one runs for the store. */
@@ -81,10 +86,13 @@ export class DecisionJobsService {
     try {
       const stockItems = await this.prisma.stockItem.findMany({
         where: { storeId, isActive: true },
-        select: { id: true },
+        select: { id: true, product: { select: { isActive: true } } },
         orderBy: { id: 'asc' },
       });
-      this.enqueueRecompute(storeId, stockItems.map((item) => item.id));
+      this.enqueueRecompute(
+        storeId,
+        stockItems.filter((item) => item.product?.isActive !== false).map((item) => item.id)
+      );
     } catch (error) {
       logger.warn('decision_config_change_enqueue_failed', { storeId, error });
     }
@@ -132,6 +140,16 @@ export class DecisionJobsService {
     let failedSkus = 0;
     for (const store of stores) {
       try {
+        // Post-commit relinks are fire-and-forget; sweep any history rows they missed.
+        const relinked = await this.history.relinkUnmatchedHistoricalSales(store.id);
+        if (relinked.from && relinked.to) {
+          await this.summaries.rebuildDailySalesSummary(store.id, relinked.from, relinked.to, relinked.stockItemIds);
+        }
+      } catch (error) {
+        logger.warn('decision_nightly_relink_failed', { storeId: store.id, error });
+      }
+
+      try {
         // Late returns and cancellations only touch recent days; full 90-day rebuilds stay on demand.
         await this.summaries.rebuildDailySalesSummary(store.id, summaryFrom, summaryTo);
       } catch (error) {
@@ -149,6 +167,7 @@ export class DecisionJobsService {
 
     const expiredRecommendations = await this.expireOverdueRecommendations(now);
     const prunedSnapshots = await this.pruneSnapshots(now);
+    const prunedExpiredOtps = await this.pruneExpiredRegistrationOtps(now);
 
     return {
       businessDate,
@@ -157,6 +176,7 @@ export class DecisionJobsService {
       failedSkus,
       expiredRecommendations,
       prunedSnapshots,
+      prunedExpiredOtps,
       durationMs: Date.now() - startedAt,
     };
   }
@@ -181,6 +201,23 @@ export class DecisionJobsService {
       if (deleted < SNAPSHOT_PRUNE_CHUNK) {
         return total;
       }
+    }
+  }
+
+  /** Deletes registration OTP rows expired for more than 24 hours to prevent unbounded table growth. */
+  async pruneExpiredRegistrationOtps(now: Date = new Date()): Promise<number> {
+    if (!this.prisma.registrationOtp) {
+      return 0;
+    }
+    try {
+      const cutoff = new Date(now.getTime() - REGISTRATION_OTP_RETENTION_HOURS * 60 * 60 * 1000);
+      const result = await this.prisma.registrationOtp.deleteMany({
+        where: { expiresAt: { lt: cutoff } },
+      });
+      return result.count;
+    } catch (error) {
+      logger.warn('registration_otp_prune_failed', { error });
+      return 0;
     }
   }
 

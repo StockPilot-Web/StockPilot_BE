@@ -4,6 +4,9 @@ import { DecisionEngineService } from '../decision-engine/decision-engine.servic
 import { toOverviewSummaryView, toSkuDecisionView } from '../decision-engine/decision-view';
 import { toNumber } from '../../common/utils/decimal';
 import { canViewFinancials } from '../../common/utils/role-access';
+import { TaxSupportService } from '../tax-support/tax-support.service';
+import { AnalyticsService } from '../analytics/analytics.service';
+import { validPendingRecommendationWhere } from '../pricing/pending-recommendation';
 
 function formatVND(n: number): string {
   return Math.round(n).toLocaleString('vi-VN') + ' đ';
@@ -48,7 +51,8 @@ export function normalizeVietnameseVoiceQuery(text: string): string {
 export class AssistantService {
   constructor(
     private readonly prisma: PrismaClient = defaultPrisma,
-    private readonly decisionEngineService: DecisionEngineService = new DecisionEngineService(prisma)
+    private readonly decisionEngineService: DecisionEngineService = new DecisionEngineService(prisma),
+    private readonly taxSupportService: TaxSupportService = new TaxSupportService(prisma)
   ) {}
 
   /**
@@ -79,9 +83,8 @@ export class AssistantService {
     const recommendation = canSeeFinancials
       ? await this.prisma.pricingRecommendation.findFirst({
           where: {
-            storeId,
+            ...validPendingRecommendationWhere(storeId),
             stockItemId,
-            status: 'PENDING',
           },
           select: {
             currentPrice: true,
@@ -186,7 +189,7 @@ export class AssistantService {
 
     const pendingRecsCount = canSeeFinancials
       ? await this.prisma.pricingRecommendation.count({
-          where: { storeId, status: 'PENDING' },
+          where: validPendingRecommendationWhere(storeId),
         })
       : 0;
 
@@ -223,7 +226,7 @@ export class AssistantService {
   }
 
   /**
-   * Main AI Pilot natural language processing engine that maps questions to database facts.
+   * Main Pilot AI natural language processing engine that maps questions to database facts.
    */
 
   /**
@@ -290,60 +293,39 @@ export class AssistantService {
    */
   async explainMonthFinancials(storeId: number, year: number, month: number, viewerRole?: Role) {
     const canSeeFinancials = canViewFinancials(viewerRole);
-    const start = new Date(year, month - 1, 1, 0, 0, 0, 0);
-    const end = new Date(year, month, 1, 0, 0, 0, 0);
-
-    const orders = await this.prisma.order.findMany({
-      where: {
-        storeId,
-        status: { in: ['FULFILLED', 'CONFIRMED'] },
-        createdAt: { gte: start, lt: end },
-      },
-      include: { items: true },
-    });
-
-    const revenue = orders.reduce((sum, o) => sum + toNumber(o.totalAmount), 0);
-    let cogs = 0;
-    let totalUnitsSold = 0;
-    const skuMap: Record<string, { sku: string; name: string; qty: number; revenue: number }> = {};
-
-    orders.forEach((o) => {
-      o.items.forEach((i) => {
-        cogs += toNumber(i.costPriceSnapshot) * i.quantity;
-        totalUnitsSold += i.quantity;
-        if (!skuMap[i.skuSnapshot]) {
-          skuMap[i.skuSnapshot] = { sku: i.skuSnapshot, name: i.nameSnapshot, qty: 0, revenue: 0 };
-        }
-        skuMap[i.skuSnapshot].qty += i.quantity;
-        skuMap[i.skuSnapshot].revenue += toNumber(i.subtotal);
-      });
-    });
-
-    const profit = Math.max(0, revenue - cogs);
-    const marginPct = revenue > 0 ? Number(((profit / revenue) * 100).toFixed(1)) : 0;
-    const topProducts = Object.values(skuMap)
-      .sort((a, b) => b.qty - a.qty)
-      .slice(0, 5);
-
-    // Lấy tháng trước để so sánh tăng trưởng
+    // Same numbers as Analytics & Reports: fulfilled sales + imported history, net of refunds,
+    // months by Vietnam calendar.
+    const monthRange = (y: number, m: number) => {
+      const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+      const mm = String(m).padStart(2, '0');
+      return { timeRange: 'custom', from: `${y}-${mm}-01`, to: `${y}-${mm}-${String(last).padStart(2, '0')}` };
+    };
     let prevYear = year;
     let prevMonth = month - 1;
     if (prevMonth === 0) {
       prevMonth = 12;
       prevYear -= 1;
     }
-    const prevStart = new Date(prevYear, prevMonth - 1, 1, 0, 0, 0, 0);
-    const prevEnd = new Date(prevYear, prevMonth, 1, 0, 0, 0, 0);
+    const analytics = new AnalyticsService();
+    const [current, previous]: any[] = await Promise.all([
+      analytics.getDashboardMetrics(storeId, monthRange(year, month)),
+      analytics.getDashboardMetrics(storeId, monthRange(prevYear, prevMonth)),
+    ]);
 
-    const prevOrders = await this.prisma.order.findMany({
-      where: {
-        storeId,
-        status: { in: ['FULFILLED', 'CONFIRMED'] },
-        createdAt: { gte: prevStart, lt: prevEnd },
-      },
-      select: { totalAmount: true },
-    });
-    const prevRevenue = prevOrders.reduce((sum, o) => sum + toNumber(o.totalAmount), 0);
+    const revenue = toNumber(current.netRevenue);
+    const cogs = toNumber(current.cogs);
+    const totalUnitsSold = Number(current.totalUnitsSold) || 0;
+    const orderCount = Number(current.orderCount) || 0;
+    const profit = toNumber(current.grossProfit);
+    const marginPct = Number(current.profitMargin) || 0;
+    const topProducts = (current.topSellers ?? []).slice(0, 5).map((p: any) => ({
+      sku: p.sku,
+      name: p.name,
+      qty: p.sold,
+      revenue: p.revenue,
+    }));
+
+    const prevRevenue = toNumber(previous.netRevenue);
     const diffRevenue = revenue - prevRevenue;
     const growthPct = prevRevenue > 0 ? Number(((diffRevenue / prevRevenue) * 100).toFixed(1)) : null;
 
@@ -354,7 +336,7 @@ export class AssistantService {
         : `Giảm **${formatVND(Math.abs(diffRevenue))}** (${growthPct}%) so với Tháng ${prevMonth}/${prevYear}.`;
 
     const topItemsText = topProducts.length > 0
-      ? topProducts.map((p, idx) =>
+      ? topProducts.map((p: { sku: string; name: string; qty: number; revenue: number }, idx: number) =>
           canSeeFinancials
             ? `${idx + 1}. **${p.name}** (${p.sku}): Bán **${p.qty.toLocaleString('vi-VN')}** sản phẩm | Doanh thu: **${formatVND(p.revenue)}**`
             : `${idx + 1}. **${p.name}** (${p.sku}): Bán **${p.qty.toLocaleString('vi-VN')}** sản phẩm`
@@ -365,7 +347,7 @@ export class AssistantService {
       `### 📊 BÁO CÁO TOÀN DIỆN THÁNG ${month}/${year}`,
       `- **Tổng doanh thu thực tế:** **${formatVND(revenue)}**`,
       `- **Lợi nhuận gộp ước tính:** **${formatVND(profit)}** (Biên lợi nhuận gộp: **${marginPct}%**)`,
-      `- **Tổng số đơn hàng hoàn tất:** **${orders.length.toLocaleString('vi-VN')}** đơn hàng`,
+      `- **Tổng số đơn hàng hoàn tất:** **${orderCount.toLocaleString('vi-VN')}** đơn hàng`,
       `- **Tổng sản phẩm tiêu thụ:** **${totalUnitsSold.toLocaleString('vi-VN')}** sản phẩm`,
       `- **Giá vốn hàng bán (COGS):** ${formatVND(cogs)}`,
       `- **So sánh với Tháng ${prevMonth}/${prevYear}:** ${compareText}`,
@@ -385,7 +367,7 @@ export class AssistantService {
         cogs,
         profit,
         marginPct,
-        orderCount: orders.length,
+        orderCount,
         totalUnitsSold,
         topProducts,
         comparison: { prevRevenue, diffRevenue, growthPct },
@@ -405,6 +387,48 @@ export class AssistantService {
       answer: FINANCIAL_DATA_RESTRICTED_MESSAGE,
       actionLinks: [{ label: 'Xem cảnh báo rủi ro', url: '/alerts' }],
     });
+
+    const taxKeywords = [
+      'thuế', 'thue', 'hóa đơn điện tử', 'hoa don dien tu', 'hóa đơn máy tính tiền',
+      'hoa don may tinh tien', 'ngưỡng doanh thu', 'nguong doanh thu', 'sổ doanh thu',
+      'so doanh thu', 's1a', 's2a', 'hộ kinh doanh', 'ho kinh doanh', 'kê khai', 'ke khai',
+    ];
+    if (taxKeywords.some((keyword) => q.includes(keyword))) {
+      if (!canSeeFinancials) return restricted();
+
+      const taxSupport = await this.taxSupportService.getRevenueThreshold(storeId);
+      const levelText: Record<string, string> = {
+        NONE: 'Chưa chạm ngưỡng và chưa có dấu hiệu dự báo vượt ngưỡng.',
+        WATCH: 'Đang ở mức cần theo dõi vì đã đạt khoảng 70% ngưỡng hoặc dự báo có thể vượt ngưỡng.',
+        WARNING: 'Đã ở mức cảnh báo cao vì đã đạt khoảng 90% ngưỡng.',
+        REACHED: 'Đã đạt/vượt ngưỡng doanh thu hiện tại.',
+        PRIOR_YEAR_REACHED: 'Năm trước đã đạt/vượt ngưỡng; cần đối chiếu nghĩa vụ hiện hành với kế toán/cơ quan thuế.',
+      };
+      const ratio = `${(taxSupport.ratio * 100).toFixed(1)}%`;
+      const forecast = taxSupport.forecast.projectedYearEnd == null
+        ? 'Chưa đủ dữ liệu để dự báo cuối năm.'
+        : `Dự báo cuối năm: **${formatVND(taxSupport.forecast.projectedYearEnd)}**${taxSupport.forecast.projectedCrossDate ? `, có thể chạm ngưỡng vào khoảng **${taxSupport.forecast.projectedCrossDate}**` : ''}.`;
+
+      return {
+        answer: [
+          '### 🧾 TÌNH HÌNH THUẾ & HÓA ĐƠN ĐIỆN TỬ',
+          `- **Doanh thu lũy kế năm ${taxSupport.year}:** **${formatVND(taxSupport.ytdRevenue)}**`,
+          `- **Ngưỡng đang cấu hình:** **${formatVND(taxSupport.threshold)}**`,
+          `- **Tỷ lệ đã đạt:** **${ratio}**`,
+          `- **Trạng thái:** ${levelText[taxSupport.level] ?? taxSupport.level}`,
+          taxSupport.crossedOn ? `- **Ngày chạm ngưỡng:** **${taxSupport.crossedOn}**` : '',
+          taxSupport.registrationDeadlineHint ? `- **Hạn gợi ý đăng ký:** **${taxSupport.registrationDeadlineHint}**` : '',
+          `- ${forecast}`,
+          '',
+          '**Lưu ý:** Đây là số liệu hỗ trợ dựa trên doanh thu ghi nhận trong StockPilot, không thay thế tư vấn kế toán hoặc kết luận của cơ quan thuế.',
+        ].filter(Boolean).join('\n'),
+        actionLinks: [
+          { label: 'Xem ngưỡng doanh thu', url: '/dashboard' },
+          { label: 'Mở sổ doanh thu', url: '/analytics' },
+        ],
+        dataSnapshot: { taxSupport },
+      };
+    }
 
     // Direct SKU explanation if stockItemId provided
     if (targetStockItemId) {
@@ -605,7 +629,7 @@ export class AssistantService {
         canSeeFinancials
           ? `- 🔵 **TỒN NHIỀU:** **${overStockItems.length} SP** (Hàng tồn lớn, cần xả: Các mặt hàng tồn từ 50 đơn vị trở lên như Mì Tôm Hảo Hảo ${overStockItems[0]?.qty.toLocaleString('vi-VN') || 0} Cái, Nước ngọt Trà xanh ${overStockItems[1]?.qty.toLocaleString('vi-VN') || 0} Cái...).`
           : `- 🔵 **TỒN NHIỀU:** **${overStockItems.length} SP** (Tồn kho cao, cần đẩy nhanh tiêu thụ: Các mặt hàng tồn từ 50 đơn vị trở lên như Mì Tôm Hảo Hảo ${overStockItems[0]?.qty.toLocaleString('vi-VN') || 0} Cái, Nước ngọt Trà xanh ${overStockItems[1]?.qty.toLocaleString('vi-VN') || 0} Cái...).`,
-        `\n💡 **Khuyến nghị từ AI Pilot:**`,
+        `\n💡 **Khuyến nghị từ Pilot AI:**`,
         `1. Lập phiếu nhập kho ưu tiên cho các mặt hàng hết hàng và sắp hết để tránh đứt đoạn bán hàng.`,
         `2. Lên kế hoạch xả hàng hoặc áp dụng combo khuyến mãi cho các mặt hàng tồn nhiều để quay vòng vốn nhanh.`
       );
@@ -641,7 +665,7 @@ export class AssistantService {
           storeId,
           order: {
             status: 'FULFILLED',
-            createdAt: { gte: past7Days },
+            fulfilledAt: { gte: past7Days },
           },
         },
       });
@@ -672,7 +696,7 @@ export class AssistantService {
       const answer = [
         `### 🏆 TOP 5 SẢN PHẨM BÁN CHẠY NHẤT (7 NGÀY QUA)\n`,
         ...rows,
-        `\n💡 **Khuyến nghị từ AI Pilot:**`,
+        `\n💡 **Khuyến nghị từ Pilot AI:**`,
         `- Duy trì lượng tồn kho an toàn cho các mặt hàng chủ lực này.`,
         `- Cân nhắc đàm phán chiết khấu nhập số lượng lớn với nhà cung cấp để tăng thêm biên lợi nhuận.`,
       ].join('\n');
@@ -704,28 +728,22 @@ export class AssistantService {
       return restricted();
     }
     if (canSeeFinancials && (asksFinance || q.includes('hôm nay'))) {
+      // Same numbers as Analytics & Reports ("Hôm nay"): Vietnam business day, imported history, net of refunds.
       const now = new Date();
-      const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-      const yesterdayStart = new Date(todayStart.getTime() - 24 * 60 * 60 * 1000);
-
-      const [todayOrders, yesterdayOrders] = await Promise.all([
-        this.prisma.order.findMany({
-          where: { storeId, status: 'FULFILLED', createdAt: { gte: todayStart } },
-          include: { items: true },
-        }),
-        this.prisma.order.findMany({
-          where: { storeId, status: 'FULFILLED', createdAt: { gte: yesterdayStart, lt: todayStart } },
-          include: { items: true },
-        }),
+      const vnKey = (d: Date) => new Date(d.getTime() + 7 * 3600000).toISOString().slice(0, 10);
+      const yesterdayKey = vnKey(new Date(now.getTime() - 24 * 3600000));
+      const analytics = new AnalyticsService();
+      const [today, yesterday]: any[] = await Promise.all([
+        analytics.getDashboardMetrics(storeId, { timeRange: 'today' }),
+        analytics.getDashboardMetrics(storeId, { timeRange: 'custom', from: yesterdayKey, to: yesterdayKey }),
       ]);
-
-      const todayRevenue = todayOrders.reduce((sum, o) => sum + toNumber(o.totalAmount), 0);
-      let todayCost = 0;
-      todayOrders.forEach((o) => o.items.forEach((i) => (todayCost += toNumber(i.costPriceSnapshot) * i.quantity)));
-      const todayProfit = Math.max(0, todayRevenue - todayCost);
-      const todayMargin = todayRevenue > 0 ? Number(((todayProfit / todayRevenue) * 100).toFixed(1)) : 0;
-
-      const yestRevenue = yesterdayOrders.reduce((sum, o) => sum + toNumber(o.totalAmount), 0);
+      const todayRevenue = toNumber(today.netRevenue);
+      const todayCost = toNumber(today.cogs);
+      const todayProfit = toNumber(today.grossProfit);
+      const todayMargin = Number(today.profitMargin) || 0;
+      const todayOrders = { length: Number(today.orderCount) || 0 };
+      const yestRevenue = toNumber(yesterday.netRevenue);
+      const [vy, vm, vd] = vnKey(now).split('-').map(Number);
 
       const diff = todayRevenue - yestRevenue;
       const compareText = yestRevenue === 0
@@ -735,7 +753,7 @@ export class AssistantService {
           : `Giảm **${formatVND(Math.abs(diff))}** so với ngày hôm qua.`;
 
       const answer = [
-        `### 💰 BÁO CÁO TÀI CHÍNH HÔM NAY (${now.getDate()}/${now.getMonth() + 1}/${now.getFullYear()})\n`,
+        `### 💰 BÁO CÁO TÀI CHÍNH HÔM NAY (${vd}/${vm}/${vy})\n`,
         `- **Tổng doanh thu thực tế:** **${formatVND(todayRevenue)}**`,
         `- **Tổng số đơn hàng:** **${todayOrders.length}** đơn`,
         `- **Giá vốn hàng bán (COGS):** ${formatVND(todayCost)}`,
@@ -803,7 +821,7 @@ export class AssistantService {
       const answer = [
         `### ⚠️ CẢNH BÁO RỦI RO LỢI NHUẬN\n`,
         ...rows,
-        `\n💡 **Khuyến nghị từ AI Pilot:**`,
+        `\n💡 **Khuyến nghị từ Pilot AI:**`,
         `1. Cần điều chỉnh tăng giá bán các sản phẩm đang bán lỗ ngay lập tức để bảo vệ dòng tiền cửa hàng.`,
         `2. Vào phân hệ **Gợi ý giá bán** để hệ thống tính toán tự động mức giá tối ưu theo biên lợi nhuận mục tiêu.`,
       ].join('\n');
@@ -942,7 +960,7 @@ export class AssistantService {
         return restricted();
       }
       const recs = await this.prisma.pricingRecommendation.findMany({
-        where: { storeId, status: 'PENDING' },
+        where: validPendingRecommendationWhere(storeId),
         include: { stockItem: true },
       });
 
@@ -1007,7 +1025,7 @@ export class AssistantService {
             `### ⚠️ MẶT HÀNG CÓ NGUY CƠ DƯ THỪA / ĐỌNG VỐN (${overstocks.length} MẶT HÀNG)\n`,
             ...rows,
             `\n- **Tổng vốn đọng trong lượng hàng này:** **${formatVND(totalTiedCapital)}**`,
-            `\n💡 **Khuyến nghị từ AI Pilot:** Áp dụng chương trình combo bán kèm hoặc giảm giá 5 - 10% để kích thích người mua giải phóng lượng vốn lưu động này.`,
+            `\n💡 **Khuyến nghị từ Pilot AI:** Áp dụng chương trình combo bán kèm hoặc giảm giá 5 - 10% để kích thích người mua giải phóng lượng vốn lưu động này.`,
           ].join('\n')
         : [
             `### ⚠️ MẶT HÀNG CÓ NGUY CƠ DƯ THỪA (${overstocks.length} MẶT HÀNG)\n`,
@@ -1080,6 +1098,52 @@ export class AssistantService {
             ]
           : [{ label: 'Xem cảnh báo rủi ro', url: '/alerts' }],
         dataSnapshot: overview.metrics,
+      };
+    }
+
+    // INTENT 10: Đề xuất chiến dịch giảm giá / khuyến mãi / xả hàng
+    if (
+      q.includes('giảm giá') ||
+      q.includes('chiến dịch') ||
+      q.includes('khuyến mãi') ||
+      q.includes('xả hàng') ||
+      q.includes('gợi ý giá')
+    ) {
+      if (!canSeeFinancials) {
+        return restricted();
+      }
+      const recs = await this.prisma.pricingRecommendation.findMany({
+        where: { ...validPendingRecommendationWhere(storeId), action: 'DECREASE' },
+        include: { stockItem: { select: { sku: true, name: true } } },
+        orderBy: [{ riskScore: 'desc' }, { createdAt: 'desc' }],
+        take: 6,
+      });
+
+      if (recs.length === 0) {
+        return {
+          answer: `### 🏷️ ĐỀ XUẤT CHIẾN DỊCH GIẢM GIÁ\n\nHiện tại hệ thống chưa ghi nhận đề xuất giảm giá nào đang chờ duyệt. Anh/chị có thể vào mục **Gợi ý giá bán** để kiểm tra toàn bộ mặt hàng hoặc tạo điều chỉnh giá trực tiếp.`,
+          actionLinks: [{ label: 'Xem gợi ý giá bán', url: '/pricing', variant: 'primary' }],
+        };
+      }
+
+      const rows = recs.map((r, idx) => {
+        const name = r.stockItem?.name ?? `SKU #${r.stockItemId}`;
+        const sku = r.stockItem?.sku ?? '';
+        const cur = formatVND(toNumber(r.currentPrice));
+        const next = formatVND(toNumber(r.recommendedPrice));
+        const pct = Math.abs(toNumber(r.discountPct)).toFixed(1);
+        return `${idx + 1}. **${name}**${sku ? ` (\`${sku}\`)` : ''}: ${cur} → **${next}** (-${pct}%)`;
+      });
+
+      return {
+        answer: [
+          `### 🏷️ ĐỀ XUẤT CHIẾN DỊCH GIẢM GIÁ ĐANG CHỜ DUYỆT\n`,
+          `Hệ thống gợi ý **${recs.length}** mặt hàng nên ưu tiên giảm giá để đẩy nhanh vòng quay vốn:\n`,
+          ...rows,
+          `\n💡 **Lưu ý:** Em là trợ lý tư vấn (không tự ý sửa giá trên hệ thống). Anh/chị vào mục **Gợi ý giá bán** để bấm **Duyệt** áp dụng giá mới cho chiến dịch nhé!`,
+        ].join('\n'),
+        actionLinks: [{ label: 'Duyệt gợi ý giá bán', url: '/pricing', variant: 'primary' }],
+        dataSnapshot: { pendingDiscounts: recs },
       };
     }
 

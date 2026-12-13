@@ -192,6 +192,8 @@ export function classifyQueryIntent(question: string): QueryIntent {
     /\b(thừa hàng|thua hang|tồn nhiều|ton nhieu|nhiều tồn|nhieu ton|tồn thấp|ton thap|bán chậm|ban cham|chậm luân chuyển|cham luan chuyen)\b/i,
   ];
 
+  const hasTimeContext = timePatterns.some((p) => p.test(raw) || p.test(unaccented));
+
   // Check 2: Strong Static Guide / How-To indicators take precedence over isolated metric words
   // E.g. "Hướng dẫn xuất báo cáo tồn kho ra file excel" is a tutorial, not asking for live inventory balance.
   const guidePatterns = [
@@ -218,9 +220,23 @@ export function classifyQueryIntent(question: string): QueryIntent {
     }
   }
 
-  for (const pattern of timePatterns) {
-    if (pattern.test(raw) || pattern.test(unaccented)) return 'DYNAMIC_REALTIME';
+  // Explanatory / conceptual questions ("tồn khả dụng là gì", "phân biệt DRAFT và CONFIRMED",
+  // "tại sao nhân viên không sửa được giá") map to static FAQs unless they reference live metrics/periods.
+  const conceptGuidePatterns = [
+    /\b(là gì|la gi|ý nghĩa|y nghia|phân biệt|phan biet|khác gì|khac gi|khác nhau|khac nhau|tại sao|tai sao|vì sao|vi sao)\b/i,
+  ];
+  const volatileQueryPatterns = [
+    /\b(bao nhiêu|bao nhieu|top\s*\d+|bán chạy nhất|ban chay nhat|bán chậm nhất|ban cham nhat|cao nhất|cao nhat|thấp nhất|thap nhat|mặt hàng nào|mat hang nao|sản phẩm nào|san pham nao|đơn nào|don nao)\b/i,
+    /(doanh thu|lợi nhuận|tồn kho).*(tăng|giảm)/i,
+    /\bsp\d+\b/i,
+  ];
+  const isConceptGuide = conceptGuidePatterns.some((p) => p.test(raw) || p.test(unaccented));
+  const isVolatileQuery = volatileQueryPatterns.some((p) => p.test(raw) || p.test(unaccented));
+  if (isConceptGuide && !hasTimeContext && !isVolatileQuery) {
+    return 'STATIC_KNOWLEDGE';
   }
+
+  if (hasTimeContext) return 'DYNAMIC_REALTIME';
   for (const pattern of metricPatterns) {
     if (pattern.test(raw) || pattern.test(unaccented)) return 'DYNAMIC_REALTIME';
   }
@@ -351,7 +367,11 @@ function resolveKnowledgeFilePath(): string {
   if (fs.existsSync(candidate2)) return candidate2;
   if (fs.existsSync(candidate3)) return candidate3;
 
-  return process.cwd().endsWith('backend') ? candidate1 : candidate2;
+  if (fs.existsSync(path.resolve(process.cwd(), 'backend/package.json'))) {
+    return candidate2;
+  }
+
+  return candidate1;
 }
 
 /**
@@ -366,6 +386,7 @@ function resolveKnowledgeFilePath(): string {
  */
 export class AiMemoryService {
   private readonly filePath: string;
+  private readonly isCustomFilePath: boolean;
   private readonly items: Map<string, KnowledgeItem> = new Map();
   private isSaving = false;
   private pendingSave = false;
@@ -373,6 +394,7 @@ export class AiMemoryService {
   private isBackfilling = false;
 
   constructor(customFilePath?: string) {
+    this.isCustomFilePath = Boolean(customFilePath);
     this.filePath = customFilePath || resolveKnowledgeFilePath();
     this.loadKnowledgeSync();
     // Launch non-blocking background vector backfill
@@ -386,8 +408,13 @@ export class AiMemoryService {
         if (!fs.existsSync(dir)) {
           fs.mkdirSync(dir, { recursive: true });
         }
-        fs.writeFileSync(this.filePath, JSON.stringify([], null, 2), 'utf-8');
-        return;
+        const seedPath = path.resolve(process.cwd(), 'data-seed/ai-knowledge.json');
+        if (!this.isCustomFilePath && fs.existsSync(seedPath)) {
+          fs.copyFileSync(seedPath, this.filePath);
+        } else {
+          fs.writeFileSync(this.filePath, JSON.stringify([], null, 2), 'utf-8');
+          return;
+        }
       }
 
       const raw = fs.readFileSync(this.filePath, 'utf-8');
@@ -397,6 +424,12 @@ export class AiMemoryService {
       let sanitizedCount = 0;
       for (const item of parsed) {
         if (item && item.id && item.question && item.answer) {
+          // Learned answers are not tenant-scoped. Never load them into a
+          // process-wide cache or expose them as a fallback to another store.
+          if (item.id.startsWith('learned-')) {
+            continue;
+          }
+
           if (!item.normalizedQuestion) {
             item.normalizedQuestion = normalizeVietnamese(item.question);
           }
@@ -404,13 +437,8 @@ export class AiMemoryService {
           // Smart Guardrail Sanitization: Purge dynamically learned queries that slipped in
           const intent = classifyQueryIntent(item.question);
           const containsLiveMoney = /(?:\d{1,3}(?:\.\d{3})+|\d+)\s*(?:đ|vnd|triệu|nghìn)/i.test(item.answer);
-          const isStaleLearned = item.id.startsWith('learned-') && (intent === 'DYNAMIC_REALTIME' || containsLiveMoney);
-
-          if (isStaleLearned) {
+          if (intent === 'DYNAMIC_REALTIME' || containsLiveMoney) {
             sanitizedCount++;
-            if (aiVaultService.isReady()) {
-              aiVaultService.delete(item.id);
-            }
             continue;
           }
 
@@ -432,8 +460,7 @@ export class AiMemoryService {
       }
 
       if (sanitizedCount > 0) {
-        logger.info('ai_memory_sanitized_stale_learned_items', { count: sanitizedCount });
-        this.saveKnowledge().catch(() => {});
+        logger.info('ai_memory_skipped_unsafe_global_items', { count: sanitizedCount });
       }
 
       logger.info('ai_memory_hot_cache_loaded', { count: this.items.size, path: this.filePath });
@@ -563,7 +590,7 @@ export class AiMemoryService {
         threshold
       );
 
-      if (vaultMatch) {
+      if (vaultMatch && !vaultMatch.item.id.startsWith('learned-')) {
         logger.debug('ai_memory_vault_hit', {
           score: vaultMatch.score,
           source: vaultMatch.source,
@@ -614,6 +641,12 @@ export class AiMemoryService {
     category: 'static_faq' | 'general' = 'general'
   ): Promise<KnowledgeItem | null> {
     if (!question || !answer || typeof question !== 'string' || typeof answer !== 'string') {
+      return null;
+    }
+
+    // Only curated, explicitly global FAQ entries may enter this process-wide
+    // memory. Store-specific assistant answers must never be shared globally.
+    if (category !== 'static_faq') {
       return null;
     }
 

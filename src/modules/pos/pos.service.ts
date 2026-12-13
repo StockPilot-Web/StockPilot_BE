@@ -1,22 +1,33 @@
 import { PaymentMethod, PaymentProvider, PaymentStatus, Prisma, PrismaClient } from '@prisma/client';
 import { prisma as defaultPrisma } from '../../config/db';
-import { ConflictError, NotFoundError, ValidationError } from '../../common/errors/app-error';
-import { AuditLogService } from '../../common/services/audit-log.service';
+import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../common/errors/app-error';
+import { AuditLogEntry, AuditLogService } from '../../common/services/audit-log.service';
 import { StockLedgerService } from '../inventory/stock-ledger.service';
 import { BusinessSyncService } from '../../common/services/business-sync.service';
 import { createPosSaleSchema } from './pos.schema';
 import { z } from 'zod';
 
-type CreatePosSaleInput = z.input<typeof createPosSaleSchema>;
+type CreatePosSaleOutput = z.output<typeof createPosSaleSchema>;
+type CreatePosSaleInput = Omit<CreatePosSaleOutput, 'discountAmount' | 'taxAmount'>
+  & Partial<Pick<CreatePosSaleOutput, 'discountAmount' | 'taxAmount'>>;
 
 export class PosService {
   constructor(private readonly db: PrismaClient = defaultPrisma) {}
 
-  async createCashSale(storeId: number, userId: number, input: CreatePosSaleInput, clientRequestKey?: string) {
+  async createCashSale(
+    storeId: number,
+    userId: number,
+    input: CreatePosSaleInput,
+    clientRequestKey?: string,
+    /** Caller's role; only SHOP_OWNER may sell at a price other than the catalog price. */
+    role?: string
+  ) {
     const now = new Date();
     const aggregatedItems = StockLedgerService.normalizeItems(input.items);
 
     return this.db.$transaction(async (tx) => {
+      // Audit entries are written in one INSERT at the end: shorter transaction under load.
+      const audit: AuditLogEntry[] = [];
       const warehouse = input.warehouseId
         ? await tx.warehouse.findFirst({ where: { id: input.warehouseId, storeId, isActive: true } })
         : await tx.warehouse.findFirst({ where: { storeId, isDefault: true, isActive: true } });
@@ -70,13 +81,25 @@ export class PosService {
         return { item, stockItem, unitPrice, costPrice, subtotal };
       });
 
-      const discountAmount = new Prisma.Decimal(input.discountAmount || 0).toDecimalPlaces(2);
-      const taxAmount = new Prisma.Decimal(input.taxAmount || 0).toDecimalPlaces(2);
+      const priceOverrides = rawLines
+        .filter((line) => !line.unitPrice.equals(new Prisma.Decimal(line.stockItem.sellingPrice)))
+        .map((line) => ({
+          stockItemId: line.stockItem.id,
+          sku: line.stockItem.sku,
+          catalogPrice: Number(line.stockItem.sellingPrice),
+          soldPrice: Number(line.unitPrice),
+        }));
+      if (role && role !== 'SHOP_OWNER' && priceOverrides.length > 0) {
+        throw new ForbiddenError('Chỉ chủ cửa hàng được bán khác giá niêm yết. Vui lòng dùng giá bán của sản phẩm');
+      }
+
+      const discountAmount = new Prisma.Decimal(Number(input.discountAmount || 0)).toDecimalPlaces(2);
+      const taxAmount = new Prisma.Decimal(Number(input.taxAmount || 0)).toDecimalPlaces(2);
       if (discountAmount.gt(subtotalAmount)) {
         throw new ValidationError('POS sale discount cannot exceed subtotal');
       }
       const totalAmount = subtotalAmount.minus(discountAmount).plus(taxAmount).toDecimalPlaces(2);
-      if (input.totalAmount !== undefined && !new Prisma.Decimal(input.totalAmount).equals(totalAmount)) {
+      if (input.totalAmount !== undefined && !new Prisma.Decimal(Number(input.totalAmount)).equals(totalAmount)) {
         throw new ValidationError('Tổng tiền thanh toán không khớp với tính toán của hệ thống');
       }
       const orderItemsData: Prisma.OrderItemUncheckedCreateWithoutOrderInput[] = [];
@@ -134,15 +157,9 @@ export class PosService {
         include: { items: true },
       });
 
-      const paymentMethod =
-        input.paymentMethod === 'BANK_TRANSFER'
-          ? PaymentMethod.BANK_TRANSFER
-          : input.paymentMethod === 'PAYOS'
-          ? PaymentMethod.PAYOS
-          : PaymentMethod.CASH;
-
-      const paymentProvider =
-        input.paymentMethod === 'PAYOS' ? PaymentProvider.PAYOS : PaymentProvider.CASH;
+      // Endpoint này chỉ bán tiền mặt; thanh toán PayOS phải đi qua create-link + webhook/polling.
+      const paymentMethod = PaymentMethod.CASH;
+      const paymentProvider = PaymentProvider.CASH;
 
       const payment = await tx.payment.create({
         data: {
@@ -163,7 +180,7 @@ export class PosService {
         },
       });
 
-      await AuditLogService.create(tx, {
+      audit.push({
         storeId,
         userId,
         action: 'ORDER_CREATED',
@@ -177,7 +194,7 @@ export class PosService {
           source: 'POS',
         },
       });
-      await AuditLogService.create(tx, {
+      audit.push({
         storeId,
         userId,
         action: 'POS_SALE_CREATED',
@@ -188,9 +205,10 @@ export class PosService {
           status: order.status,
           totalAmount: order.totalAmount,
           paymentId: payment.id,
+          ...(priceOverrides.length > 0 ? { priceOverrides } : {}),
         },
       });
-      await AuditLogService.create(tx, {
+      audit.push({
         storeId,
         userId,
         action: 'PAYMENT_CREATED',
@@ -204,7 +222,7 @@ export class PosService {
           amount: payment.amount,
         },
       });
-      await AuditLogService.create(tx, {
+      audit.push({
         storeId,
         userId,
         action: 'PAYMENT_PAID',
@@ -238,7 +256,7 @@ export class PosService {
         aggregatedItems
       );
 
-      await AuditLogService.create(tx, {
+      audit.push({
         storeId,
         userId,
         action: 'ORDER_CONFIRMED',
@@ -259,7 +277,7 @@ export class PosService {
         include: { items: true },
       });
 
-      await AuditLogService.create(tx, {
+      audit.push({
         storeId,
         userId,
         action: 'ORDER_FULFILLED',
@@ -273,6 +291,8 @@ export class PosService {
           source: 'POS',
         },
       });
+
+      await AuditLogService.createMany(tx, audit);
 
       return {
         order: fulfilledOrder,

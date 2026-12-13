@@ -1,6 +1,6 @@
 import { Prisma, PrismaClient } from '@prisma/client';
 import { prisma as defaultPrisma } from '../../config/db';
-import { ConflictError, NotFoundError, ValidationError } from '../../common/errors/app-error';
+import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../common/errors/app-error';
 import { z } from 'zod';
 import { createOrderSchema, cancelOrderSchema } from './order.schema';
 import { StockLedgerService } from '../inventory/stock-ledger.service';
@@ -213,6 +213,19 @@ export class OrderService {
         );
       }
 
+      // An unpaid QR order is confirmed (and its stock deducted) by the PayOS/MoMo settlement itself
+      // (MoMo payments are also stored with provider PAYOS);
+      // confirming it by hand as well would deduct the stock twice once the customer pays.
+      const pendingQrPayment = await tx.payment.findFirst({
+        where: { orderId, storeId, provider: 'PAYOS', status: 'PENDING' },
+        select: { id: true },
+      });
+      if (pendingQrPayment) {
+        throw new ConflictError(
+          'Đơn đang chờ khách thanh toán QR. Hệ thống sẽ tự xác nhận và trừ kho khi nhận được tiền, không cần xác nhận tay'
+        );
+      }
+
       // 2. Fetch order items for inventory deduction
       const order = await tx.order.findUniqueOrThrow({
         where: { id: orderId },
@@ -328,7 +341,7 @@ export class OrderService {
 
       if (!order) throw new NotFoundError('Đơn hàng không tồn tại');
 
-      // If staff, verify order belongs to today or was created/handled by this staff
+      // If staff, verify order belongs to today AND was created by this staff
       if (userRole === 'WAREHOUSE_STAFF') {
         const now = new Date();
         const vnNow = new Date(now.getTime() + 7 * 3600000);
@@ -337,11 +350,15 @@ export class OrderService {
         const vnDate = vnNow.getUTCDate();
         const startOfToday = new Date(Date.UTC(vnYear, vnMonth, vnDate, -7, 0, 0, 0));
 
-        const isToday = order.createdAt >= startOfToday;
-        const isCreator = order.createdById === userId;
+        const isToday = order.createdAt ? order.createdAt >= startOfToday : false;
+        const isCreator = Boolean(userId && order.createdById === userId);
 
-        if (!isToday && !isCreator) {
-          throw new ConflictError('Bạn không có quyền hủy đơn hàng này');
+        if (!isToday) {
+          throw new ForbiddenError('Nhân viên không thể hủy đơn hàng của ngày hôm qua hoặc các ngày trước. Chỉ Chủ cửa hàng mới có quyền hủy.');
+        }
+
+        if (!isCreator) {
+          throw new ForbiddenError('Nhân viên chỉ có quyền hủy đơn hàng do chính mình tạo ra trong ngày hôm nay.');
         }
       }
 
@@ -482,15 +499,66 @@ export class OrderService {
 
     const searchTerm = query?.search || query?.q;
     if (searchTerm && typeof searchTerm === 'string' && searchTerm.trim()) {
-      const term = searchTerm.trim();
-      andConditions.push({
-        OR: [
-          { orderNumber: { contains: term } },
-          { customerName: { contains: term } },
-          { customerPhone: { contains: term } },
-          { createdBy: { fullName: { contains: term } } },
-        ],
-      });
+      const rawTerm = searchTerm.trim();
+      const lower = rawTerm.toLowerCase();
+
+      // Strict keyword intents for Return and Cancel
+      const isPureReturnSearch =
+        lower === 'trả' ||
+        lower === 'tra' ||
+        lower === 'đã trả' ||
+        lower === 'da tra' ||
+        lower === 'trả hàng' ||
+        lower === 'tra hang' ||
+        lower === 'đổi trả' ||
+        lower === 'doi tra';
+
+      const isPureCancelSearch =
+        lower === 'hủy' ||
+        lower === 'huỷ' ||
+        lower === 'huy' ||
+        lower === 'đã hủy' ||
+        lower === 'da huy' ||
+        lower === 'hủy đơn' ||
+        lower === 'huy don' ||
+        lower === 'cancel' ||
+        lower === 'canceled' ||
+        lower === 'cancelled';
+
+      if (isPureReturnSearch) {
+        // Khi người dùng tìm "trả" -> CHỈ hiển thị đơn có phát sinh trả hàng (phần Số lượng có chữ Trả)
+        andConditions.push({
+          items: {
+            some: {
+              returnedQuantity: { gt: 0 },
+            },
+          },
+        });
+      } else if (isPureCancelSearch) {
+        // Khi người dùng tìm "hủy" -> CHỈ hiển thị đơn có trạng thái ĐÃ HỦY
+        andConditions.push({
+          status: 'CANCELED',
+        });
+      } else {
+        const cleanDigits = rawTerm.replace(/[^\d]/g, '');
+        const parsedAmount = cleanDigits && cleanDigits.length >= 3 ? Number(cleanDigits) : null;
+
+        const orConditions: any[] = [
+          { orderNumber: { contains: rawTerm } },
+          { customerName: { contains: rawTerm } },
+          { customerPhone: { contains: rawTerm } },
+          { createdBy: { fullName: { contains: rawTerm } } },
+        ];
+
+        if (parsedAmount !== null && !isNaN(parsedAmount)) {
+          orConditions.push(
+            { totalAmount: parsedAmount },
+            { subtotalAmount: parsedAmount }
+          );
+        }
+
+        andConditions.push({ OR: orConditions });
+      }
     }
 
     if (query?.from || query?.to) {
@@ -567,20 +635,21 @@ export class OrderService {
         take: limit,
       }),
       this.prisma.order.count({ where }),
+      // Revenue KPIs count real sales only: DRAFT orders (unpaid QR, drafts) are not sales yet.
       this.prisma.order.count({
-        where: { ...where, status: { notIn: ['CANCELED'] } },
+        where: { ...where, status: { notIn: ['CANCELED', 'DRAFT'] } },
       }),
       this.prisma.order.aggregate({
-        where: { ...where, status: { notIn: ['CANCELED'] } },
+        where: { ...where, status: { notIn: ['CANCELED', 'DRAFT'] } },
         _sum: { totalAmount: true },
       }),
       this.prisma.orderItem.aggregate({
-        where: { order: { ...where, status: { notIn: ['CANCELED'] } } },
+        where: { order: { ...where, status: { notIn: ['CANCELED', 'DRAFT'] } } },
         _sum: { quantity: true },
       }),
       this.prisma.payment.groupBy({
         by: ['method'],
-        where: { order: { ...where, status: { notIn: ['CANCELED'] } } },
+        where: { status: 'PAID', order: { ...where, status: { notIn: ['CANCELED', 'DRAFT'] } } },
         _count: { _all: true },
         _sum: { amount: true },
       }),
@@ -720,8 +789,10 @@ export class OrderService {
 
     const pendingSoldQuantity = Math.max(0, netSoldQuantity - netFulfilledSoldQty);
 
-    const netCashTotal = Math.max(0, cashTotal - (transferTotal === 0 ? refundAmount : 0));
-    const netTransferTotal = Math.max(0, transferTotal - (cashTotal === 0 ? refundAmount : 0));
+    // Refunds are split across channels in proportion to what each channel collected.
+    const collected = cashTotal + transferTotal;
+    const netCashTotal = Math.max(0, cashTotal - (collected > 0 ? (refundAmount * cashTotal) / collected : 0));
+    const netTransferTotal = Math.max(0, transferTotal - (collected > 0 ? (refundAmount * transferTotal) / collected : 0));
 
     const metrics = {
       totalRevenue: netRevenue,

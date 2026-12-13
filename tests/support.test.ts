@@ -88,13 +88,56 @@ describe('Support tickets', () => {
       expect(res.status).toBe(201);
     });
 
-    it('only finds tickets inside the caller store', async () => {
+    it('only finds tickets owned by the caller inside the caller store', async () => {
       db.supportTicket.findFirst.mockResolvedValue(null);
 
       const res = await request(app).get('/api/v1/support/tickets/10').set(auth(4));
 
       expect(res.status).toBe(404);
-      expect(db.supportTicket.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 10, storeId: 2 } }));
+      expect(db.supportTicket.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 10, storeId: 2, createdById: 4 } }));
+    });
+
+    it('isolates support tickets, replies, and unread counts between owner and staff of the same store', async () => {
+      db.supportTicket.findMany.mockResolvedValue([]);
+      db.supportTicket.count.mockResolvedValue(0);
+
+      await request(app).get('/api/v1/support/tickets').set(auth(1));
+      expect(db.supportTicket.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({ where: { storeId: 1, createdById: 1 } })
+      );
+
+      await request(app).get('/api/v1/support/tickets').set(auth(2));
+      expect(db.supportTicket.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({ where: { storeId: 1, createdById: 2 } })
+      );
+
+      await request(app).get('/api/v1/support/unread-count').set(auth(2));
+      expect(db.supportTicket.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({ where: { storeId: 1, createdById: 2, lastAdminMessageAt: { not: null } } })
+      );
+
+      // Staff cannot read or reply to owner's ticket, and owner cannot read or reply to staff's ticket
+      db.supportTicket.findFirst.mockResolvedValue(null);
+
+      const staffGetOwnerTicket = await request(app).get('/api/v1/support/tickets/10').set(auth(2));
+      expect(staffGetOwnerTicket.status).toBe(404);
+      expect(db.supportTicket.findFirst).toHaveBeenLastCalledWith(
+        expect.objectContaining({ where: { id: 10, storeId: 1, createdById: 2 } })
+      );
+
+      const ownerGetStaffTicket = await request(app).get('/api/v1/support/tickets/11').set(auth(1));
+      expect(ownerGetStaffTicket.status).toBe(404);
+      expect(db.supportTicket.findFirst).toHaveBeenLastCalledWith(
+        expect.objectContaining({ where: { id: 11, storeId: 1, createdById: 1 } })
+      );
+
+      const staffReplyOwnerTicket = await request(app).post('/api/v1/support/tickets/10/messages').set(auth(2)).send({ body: 'Xen ngang' });
+      expect(staffReplyOwnerTicket.status).toBe(404);
+      expect(db.supportTicketMessage.create).not.toHaveBeenCalled();
+
+      const ownerReplyStaffTicket = await request(app).post('/api/v1/support/tickets/11/messages').set(auth(1)).send({ body: 'Xem trộm' });
+      expect(ownerReplyStaffTicket.status).toBe(404);
+      expect(db.supportTicketMessage.create).not.toHaveBeenCalled();
     });
 
     it('never returns internal notes and hides admin names', async () => {
@@ -115,18 +158,14 @@ describe('Support tickets', () => {
       expect(JSON.stringify(res.body)).not.toContain('Lê Quản Trị');
     });
 
-    it('reopens a resolved ticket when the store replies', async () => {
+    it('blocks store replies once a ticket is resolved', async () => {
       db.supportTicket.findFirst.mockResolvedValue({ id: 10, status: 'RESOLVED', subject: 'x', store: { name: 'Store A' } });
-      db.supportTicketMessage.create.mockResolvedValue({ id: 5 });
 
       const res = await request(app).post('/api/v1/support/tickets/10/messages').set(auth(1)).send({ body: 'Vẫn còn lỗi' });
 
-      expect(res.status).toBe(201);
-      expect(res.body.data.status).toBe('OPEN');
-      expect(db.supportTicket.update).toHaveBeenCalledWith({
-        where: { id: 10 },
-        data: expect.objectContaining({ status: 'OPEN', resolvedAt: null, lastStoreMessageAt: expect.any(Date) }),
-      });
+      expect(res.status).toBe(409);
+      expect(db.supportTicketMessage.create).not.toHaveBeenCalled();
+      expect(db.supportTicket.update).not.toHaveBeenCalled();
     });
 
     it('does not let admins use the store endpoints', async () => {
@@ -268,9 +307,9 @@ describe('attachments and read state', () => {
       expect(res.status).toBe(400);
     });
 
-    it('serves an attachment only to its own store and never from internal notes', async () => {
+    it('serves an attachment only to its ticket creator in the same store and never from internal notes', async () => {
       db.supportTicketAttachment.findUnique.mockResolvedValue({
-        id: 3, fileName: 'loi.png', mimeType: 'image/png', data: PNG, message: { isInternal: false, ticket: { storeId: 1 } },
+        id: 3, fileName: 'loi.png', mimeType: 'image/png', data: PNG, message: { isInternal: false, ticket: { storeId: 1, createdById: 1 } },
       });
 
       const own = await request(app).get('/api/v1/support/attachments/3').set(auth(1));
@@ -278,11 +317,20 @@ describe('attachments and read state', () => {
       expect(own.headers['content-type']).toBe('image/png');
       expect(own.headers['x-content-type-options']).toBe('nosniff');
 
+      const sameStoreStaff = await request(app).get('/api/v1/support/attachments/3').set(auth(2));
+      expect(sameStoreStaff.status).toBe(404);
+
       const other = await request(app).get('/api/v1/support/attachments/3').set(auth(4));
       expect(other.status).toBe(404);
 
       db.supportTicketAttachment.findUnique.mockResolvedValue({
-        id: 4, fileName: 'noi-bo.png', mimeType: 'image/png', data: PNG, message: { isInternal: true, ticket: { storeId: 1 } },
+        id: 5, fileName: 'staff.png', mimeType: 'image/png', data: PNG, message: { isInternal: false, ticket: { storeId: 1, createdById: 2 } },
+      });
+      const sameStoreOwner = await request(app).get('/api/v1/support/attachments/5').set(auth(1));
+      expect(sameStoreOwner.status).toBe(404);
+
+      db.supportTicketAttachment.findUnique.mockResolvedValue({
+        id: 4, fileName: 'noi-bo.png', mimeType: 'image/png', data: PNG, message: { isInternal: true, ticket: { storeId: 1, createdById: 1 } },
       });
       const internal = await request(app).get('/api/v1/support/attachments/4').set(auth(1));
       expect(internal.status).toBe(404);

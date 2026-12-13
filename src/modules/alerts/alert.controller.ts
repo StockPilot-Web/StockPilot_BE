@@ -24,7 +24,7 @@ export class AlertController {
   stats = async (req: Request, res: Response, next: NextFunction) => {
     try {
       const storeId = req.user!.storeId!;
-      const result = await this.service.getStats(storeId);
+      const result = await this.service.getStats(storeId, req.user!.role);
       return res.status(200).json({
         success: true,
         data: result,

@@ -1,6 +1,6 @@
 import { Prisma, SupportTicketStatus } from '@prisma/client';
 import { prisma } from '../../config/db';
-import { NotFoundError, ValidationError } from '../../common/errors/app-error';
+import { ConflictError, NotFoundError, ValidationError } from '../../common/errors/app-error';
 import { AdminAlertService } from '../../common/services/admin-alert.service';
 import { AuditLogService } from '../../common/services/audit-log.service';
 import { buildPaginationResult } from '../../common/utils/pagination';
@@ -79,16 +79,17 @@ const storeUnread = (t: { lastAdminMessageAt: Date | null; storeReadAt: Date | n
 const adminUnread = (t: { lastStoreMessageAt: Date | null; adminReadAt: Date | null }) => isAfter(t.lastStoreMessageAt, t.adminReadAt);
 
 /**
- * Support tickets between stores and the platform team.
- * Store-side methods are always scoped by the caller's storeId; internal notes never leave the admin side.
+ * Support tickets between store users and the platform team.
+ * Store-side methods are always scoped by both the caller's storeId and userId (createdById)
+ * so shop owners and staff never see each other's support conversations; internal notes never leave admin.
  */
 export class SupportService {
   // ---------------------------------------------------------------------------
   // Store side
   // ---------------------------------------------------------------------------
 
-  async listStoreTickets(storeId: number, query: StoreTicketListQuery) {
-    const where: Prisma.SupportTicketWhereInput = { storeId, ...(query.status ? { status: query.status } : {}) };
+  async listStoreTickets(storeId: number, userId: number, query: StoreTicketListQuery) {
+    const where: Prisma.SupportTicketWhereInput = { storeId, createdById: userId, ...(query.status ? { status: query.status } : {}) };
     const [items, total] = await Promise.all([
       prisma.supportTicket.findMany({
         where,
@@ -103,9 +104,9 @@ export class SupportService {
     return buildPaginationResult(withUnread, total, query.page, query.limit);
   }
 
-  async countStoreUnread(storeId: number) {
+  async countStoreUnread(storeId: number, userId: number) {
     const tickets = await prisma.supportTicket.findMany({
-      where: { storeId, lastAdminMessageAt: { not: null } },
+      where: { storeId, createdById: userId, lastAdminMessageAt: { not: null } },
       select: { lastAdminMessageAt: true, storeReadAt: true },
     });
     return { unread: tickets.filter(storeUnread).length };
@@ -149,9 +150,9 @@ export class SupportService {
   }
 
   /** Opening a ticket marks the support team's replies as read. */
-  async getStoreTicket(storeId: number, ticketId: number) {
+  async getStoreTicket(storeId: number, userId: number, ticketId: number) {
     const ticket = await prisma.supportTicket.findFirst({
-      where: { id: ticketId, storeId },
+      where: { id: ticketId, storeId, createdById: userId },
       include: {
         createdBy: { select: { id: true, fullName: true } },
         messages: {
@@ -190,16 +191,19 @@ export class SupportService {
     requireContent(body, files);
     const attachments = toAttachmentRows(files);
     const ticket = await prisma.supportTicket.findFirst({
-      where: { id: ticketId, storeId },
+      where: { id: ticketId, storeId, createdById: userId },
       select: { id: true, status: true, subject: true, store: { select: { name: true } } },
     });
     if (!ticket) {
       throw new NotFoundError('Không tìm thấy yêu cầu hỗ trợ');
     }
+    if (ticket.status === 'RESOLVED') {
+      throw new ConflictError('Yêu cầu hỗ trợ này đã được giải quyết và đóng lại. Vui lòng tạo yêu cầu mới nếu bạn cần trợ giúp thêm.');
+    }
 
-    // A store reply means the ball is back with the support team; it also reopens a resolved ticket.
+    // A store reply means the ball is back with the support team.
     const nextStatus: SupportTicketStatus =
-      ticket.status === 'WAITING_STORE' || ticket.status === 'RESOLVED' ? 'OPEN' : ticket.status;
+      ticket.status === 'WAITING_STORE' ? 'OPEN' : ticket.status;
     const now = new Date();
 
     const result = await prisma.$transaction(async (tx) => {
@@ -214,7 +218,6 @@ export class SupportService {
           lastStoreMessageAt: now,
           storeReadAt: now,
           status: nextStatus,
-          ...(nextStatus !== ticket.status ? { resolvedAt: null } : {}),
         },
       });
       return { message, status: nextStatus };
@@ -222,19 +225,23 @@ export class SupportService {
 
     AdminAlertService.notify(`Cửa hàng trả lời yêu cầu #${ticketId}: ${ticket.subject}`, [
       `Cửa hàng: ${ticket.store.name}`,
-      ticket.status === 'RESOLVED' ? 'Yêu cầu đã giải quyết nay được mở lại.' : '',
-    ].filter(Boolean), `/admin/support?ticket=${ticketId}`);
+    ], `/admin/support?ticket=${ticketId}`);
 
     return result;
   }
 
-  async getStoreAttachment(storeId: number, attachmentId: number) {
+  async getStoreAttachment(storeId: number, userId: number, attachmentId: number) {
     const attachment = await prisma.supportTicketAttachment.findUnique({
       where: { id: attachmentId },
-      include: { message: { select: { isInternal: true, ticket: { select: { storeId: true } } } } },
+      include: { message: { select: { isInternal: true, ticket: { select: { storeId: true, createdById: true } } } } },
     });
-    // Same 404 for "missing" and "belongs to another store / internal note" to avoid leaking existence.
-    if (!attachment || attachment.message.ticket.storeId !== storeId || attachment.message.isInternal) {
+    // Same 404 for "missing", "belongs to another store / another user", or "internal note" to avoid leaking existence.
+    if (
+      !attachment ||
+      attachment.message.ticket.storeId !== storeId ||
+      attachment.message.ticket.createdById !== userId ||
+      attachment.message.isInternal
+    ) {
       throw new NotFoundError('Không tìm thấy ảnh');
     }
     return attachment;

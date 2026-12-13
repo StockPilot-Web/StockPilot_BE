@@ -5,6 +5,8 @@ import { NotFoundError, ValidationError } from '../../common/errors/app-error';
 import { HistoricalSaleRowInput } from './historical-sales.schema';
 import { AuditLogService } from '../../common/services/audit-log.service';
 import { BusinessSyncService } from '../../common/services/business-sync.service';
+import { logger } from '../../common/logger';
+import { loadImportSkuAliases } from '../import-export/sku-alias';
 
 export class HistoricalSalesService {
   constructor(private readonly prisma: PrismaClient = defaultPrisma) {}
@@ -27,8 +29,13 @@ export class HistoricalSalesService {
   }
 
   async previewHistoricalSales(storeId: number, userId: number, rows: HistoricalSaleRowInput[]) {
-    // 1. Fetch existing StockItems for this store to map SKU -> stockItemId
-    const skus = Array.from(new Set(rows.map((r) => r.sku.trim())));
+    // 1. Fetch existing StockItems for this store to map SKU -> stockItemId (including external-SKU -> SP<n> aliases)
+    const rawSkus = Array.from(new Set(rows.map((r) => r.sku.trim())));
+    const skuAliases = await loadImportSkuAliases(this.prisma, storeId);
+    const aliasedSkus = rawSkus
+      .map((s) => skuAliases[s.toUpperCase()])
+      .filter((s): s is string => Boolean(s));
+    const skus = Array.from(new Set([...rawSkus, ...aliasedSkus]));
     const [existingStockItems, firstNativeFulfilledSale] = await Promise.all([
       this.prisma.stockItem.findMany({
         where: {
@@ -55,6 +62,12 @@ export class HistoricalSalesService {
     const skuMap = new Map<string, { id: number; name: string }>();
     for (const item of existingStockItems) {
       skuMap.set(item.sku.toLowerCase(), { id: item.id, name: item.name });
+    }
+    for (const [extUpper, canonicalUpper] of Object.entries(skuAliases)) {
+      const target = skuMap.get(canonicalUpper.toLowerCase());
+      if (target && !skuMap.has(extUpper.toLowerCase())) {
+        skuMap.set(extUpper.toLowerCase(), target);
+      }
     }
 
     // 2. Compute hashes and check existing records in database to detect duplicates
@@ -125,7 +138,7 @@ export class HistoricalSalesService {
         duplicateCount++;
       } else if (!matched) {
         status = 'WARNING';
-        message = 'SKU chưa có trong danh mục sản phẩm (sẽ được ghi nhận dạng lịch sử chưa gán StockItem)';
+        message = 'SKU chưa có trong danh mục sản phẩm (sẽ được ghi nhận tạm thời và tự động ghép lại khi mã hàng được nhập sau)';
         warningCount++;
       } else {
         validCount++;
@@ -239,6 +252,8 @@ export class HistoricalSalesService {
       throw new ValidationError('Không có dòng hợp lệ nào để import');
     }
 
+    const committedStockItemIds = new Set<number>();
+
     // Execute in transaction
     const result = await this.prisma.$transaction(async (tx) => {
       // Mark job COMMITTING
@@ -246,6 +261,38 @@ export class HistoricalSalesService {
         where: { id: jobId },
         data: { status: 'COMMITTING' },
       });
+
+      // Re-check the POS cutoff: a first POS sale may have happened after the preview, and history
+      // overlapping it would be counted twice in reports.
+      const firstNativeSale = await tx.order.findFirst({
+        where: { storeId, status: 'FULFILLED', fulfilledAt: { not: null } },
+        orderBy: { fulfilledAt: 'asc' },
+        select: { fulfilledAt: true },
+      });
+      const cutoff = firstNativeSale?.fulfilledAt;
+      if (cutoff && itemsToInsert.some((item) => new Date((item.resultJson as { soldAt: string }).soldAt) >= cutoff)) {
+        throw new ValidationError(
+          `HISTORICAL_SALE_OVERLAPS_NATIVE_PERIOD: Cửa hàng đã có đơn bán trên StockPilot từ ${cutoff.toISOString()}. Vui lòng kiểm tra lại file`
+        );
+      }
+
+      const rawCurrentSkus = Array.from(new Set(itemsToInsert.map((item) => item.sku.trim())));
+      const skuAliases = await loadImportSkuAliases(this.prisma, storeId);
+      const aliasedCurrentSkus = rawCurrentSkus
+        .map((s) => skuAliases[s.toUpperCase()])
+        .filter((s): s is string => Boolean(s));
+      const currentSkus = Array.from(new Set([...rawCurrentSkus, ...aliasedCurrentSkus]));
+      const currentStockItems = (await tx.stockItem.findMany({
+        where: { storeId, sku: { in: currentSkus } },
+        select: { id: true, sku: true },
+      })) ?? [];
+      const currentSkuMap = new Map(currentStockItems.map((item) => [item.sku.trim().toLowerCase(), item.id]));
+      for (const [extUpper, canonicalUpper] of Object.entries(skuAliases)) {
+        const id = currentSkuMap.get(canonicalUpper.toLowerCase());
+        if (id !== undefined && !currentSkuMap.has(extUpper.toLowerCase())) {
+          currentSkuMap.set(extUpper.toLowerCase(), id);
+        }
+      }
 
       const recordsData = itemsToInsert.map((item) => {
         const data = item.resultJson as {
@@ -259,9 +306,15 @@ export class HistoricalSalesService {
           source: string;
         };
 
+        // Current catalog only: a SKU deleted since the preview becomes an unmatched row (relinked later).
+        const resolvedStockItemId = currentSkuMap.get(item.sku.trim().toLowerCase()) ?? null;
+        if (typeof resolvedStockItemId === 'number') {
+          committedStockItemIds.add(resolvedStockItemId);
+        }
+
         return {
           storeId,
-          stockItemId: item.stockItemId,
+          stockItemId: resolvedStockItemId,
           externalSku: item.sku,
           quantity: data.quantity,
           unitPrice: new Prisma.Decimal(data.unitPrice),
@@ -323,11 +376,19 @@ export class HistoricalSalesService {
 
     // Post-commit: imported history changes demand metrics; rebuild the imported summary range first.
     const importedSoldAt = itemsToInsert.map((item) => new Date((item.resultJson as { soldAt: string }).soldAt).getTime());
-    const importedStockItemIds = itemsToInsert
-      .map((item) => item.stockItemId)
-      .filter((id): id is number => typeof id === 'number');
+    // A product may have been imported after the sales preview was created. Relink any
+    // previously unmatched historical rows before rebuilding summaries and demand metrics.
+    // The import has committed: a relink failure must not fail it (the nightly job retries).
+    try {
+      const relinked = await this.relinkUnmatchedHistoricalSales(storeId, Array.from(committedStockItemIds));
+      relinked.stockItemIds.forEach((id) => committedStockItemIds.add(id));
+      // Rows from earlier files may sit outside this file's dates: rebuild their days too.
+      if (relinked.from && relinked.to) importedSoldAt.push(relinked.from.getTime(), relinked.to.getTime());
+    } catch (error) {
+      logger.warn('historical_sales_relink_failed', { storeId, jobId, error });
+    }
     BusinessSyncService.fireAndForget(this.prisma, (sync) =>
-      sync.syncAfterHistoricalImport(storeId, importedStockItemIds, {
+      sync.syncAfterHistoricalImport(storeId, Array.from(committedStockItemIds), {
         from: new Date(Math.min(...importedSoldAt)),
         to: new Date(Math.max(...importedSoldAt)),
       })
@@ -338,6 +399,85 @@ export class HistoricalSalesService {
       status: 'COMPLETED',
       message: `Import thành công ${result.insertedCount} bản ghi lịch sử bán hàng`,
       result,
+    };
+  }
+
+  /**
+   * Links historical rows that were imported before their SKU existed in StockPilot.
+   * Matching is store-scoped and case-insensitive, and only NULL stockItemId rows can change.
+   */
+  async relinkUnmatchedHistoricalSales(storeId: number, stockItemIds: number[] = []) {
+    const none = { relinkedCount: 0, stockItemIds: [] as number[], from: null as Date | null, to: null as Date | null };
+    // Unmatched rows first: usually none, so the nightly sweep over every store stays one indexed query.
+    const unmatched = await this.prisma.historicalSale.findMany({
+      where: { storeId, stockItemId: null },
+      select: { id: true, externalSku: true, soldAt: true },
+    });
+    if (unmatched.length === 0) {
+      return none;
+    }
+
+    // MySQL collation (utf8mb4_unicode_ci) matches case-insensitively; the JS map below re-checks.
+    const skuAliases = await loadImportSkuAliases(this.prisma, storeId);
+    const unmatchedRawSkus = Array.from(new Set(unmatched.map((row) => row.externalSku.trim())));
+    const unmatchedAliasedSkus = unmatchedRawSkus
+      .map((s) => skuAliases[s.toUpperCase()])
+      .filter((s): s is string => Boolean(s));
+    const stockItems = await this.prisma.stockItem.findMany({
+      where: {
+        storeId,
+        ...(stockItemIds.length > 0
+          ? { id: { in: Array.from(new Set(stockItemIds)) } }
+          : { sku: { in: Array.from(new Set([...unmatchedRawSkus, ...unmatchedAliasedSkus])) } }),
+      },
+      select: { id: true, sku: true },
+    });
+
+    if (stockItems.length === 0) {
+      return none;
+    }
+
+    const stockItemBySku = new Map(stockItems.map((item) => [item.sku.trim().toLowerCase(), item.id]));
+    for (const [extUpper, canonicalUpper] of Object.entries(skuAliases)) {
+      const id = stockItemBySku.get(canonicalUpper.toLowerCase());
+      if (id !== undefined && !stockItemBySku.has(extUpper.toLowerCase())) {
+        stockItemBySku.set(extUpper.toLowerCase(), id);
+      }
+    }
+    const rowsByStockItem = new Map<number, Array<{ id: number; soldAt: Date }>>();
+
+    for (const row of unmatched) {
+      const stockItemId = stockItemBySku.get(row.externalSku.trim().toLowerCase());
+      if (stockItemId === undefined) continue;
+      const rows = rowsByStockItem.get(stockItemId) ?? [];
+      rows.push(row);
+      rowsByStockItem.set(stockItemId, rows);
+    }
+
+    if (rowsByStockItem.size === 0) {
+      return none;
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      for (const [stockItemId, rows] of rowsByStockItem) {
+        await tx.historicalSale.updateMany({
+          where: {
+            storeId,
+            stockItemId: null,
+            id: { in: rows.map((row) => row.id) },
+          },
+          data: { stockItemId },
+        });
+      }
+    }, { timeout: 30_000 });
+
+    // reduce, not Math.min(...rows): a large backlog would overflow the argument limit.
+    const times = Array.from(rowsByStockItem.values()).flat().map((row) => row.soldAt.getTime());
+    return {
+      relinkedCount: times.length,
+      stockItemIds: Array.from(rowsByStockItem.keys()),
+      from: new Date(times.reduce((a, b) => Math.min(a, b))),
+      to: new Date(times.reduce((a, b) => Math.max(a, b))),
     };
   }
 

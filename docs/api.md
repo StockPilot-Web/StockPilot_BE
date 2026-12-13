@@ -119,7 +119,7 @@ Supported mutation endpoints accept `Idempotency-Key`.
 | PUT | `/decision-engine/config` | Bearer | `SHOP_OWNER` | Yes | partial engine config fields | updated config; `400` unless `lowRiskThreshold < highRiskThreshold < criticalRiskThreshold` and `slowMovingDays < deadStockDays` after merging | No |
 | GET | `/decision-engine/policy/:stockItemId?` | Bearer | Compatibility alias | Yes | optional path `stockItemId` | same config/policy behavior | No |
 | PUT | `/decision-engine/policy/:stockItemId?` | Bearer | Compatibility alias | Yes | same as config update | same response | No |
-| GET | `/alerts` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | `{ status?, type?, severity?, stockItemId?, page?, limit? }` | alert page | No |
+| GET | `/alerts` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | `{ status?, type?, severity?, stockItemId?, page?, limit? }` | alert page; `PRICE_ANOMALY` is owner-only | No |
 | POST | `/alerts/:id/acknowledge` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | path `id`, optional `{ note? }` (max 500) | acknowledged alert; staff acknowledgement notifies store owners; `409 ALERT_ALREADY_RESOLVED` | No |
 | POST | `/alerts/:id/resolve` | Bearer | `SHOP_OWNER` | Yes | path `id` | resolved alert (idempotent) | No |
 | GET | `/pricing` | Bearer | `SHOP_OWNER` | Yes | `{ status?, stockItemId?, page?, limit? }` | recommendation page | No |
@@ -134,6 +134,8 @@ Supported mutation endpoints accept `Idempotency-Key`.
 | GET | `/assistant/sku/:stockItemId` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | `{ question? }` | explanation of authorized SKU analysis | No |
 | GET | `/assistant/overview` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | `{ timeframeDays? }` | store summary explanation | No |
 | POST | `/assistant/chat` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | `{ question? (max 1000), stockItemId? }` | template answer; staff never receive cost, margin, revenue, capital, or pricing recommendations | No |
+
+The voice transcription endpoint accepts an optional `language` form field (`vi` or `en`). The assistant preserves the detected/requested language for model instructions and browser speech output; authorization and financial-field masking remain server-side.
 
 ## Decision Engine Read Model
 
@@ -150,7 +152,7 @@ Additive response fields (existing fields are unchanged):
 | `historyDays` | exposure-based history depth used by the estimates (capped at 90) |
 | `coverage.reorderQuantity` | suggested order quantity when available stock is at or below the reorder point, else `0` |
 | `risk.daysWithoutSale` | days since the last sale, or since first stock-in when the SKU never sold |
-| `engineVersion` | `DECISION_ENGINE_V2` |
+| `engineVersion` | `DECISION_ENGINE_V2.3` |
 
 Role projection (D9): `WAREHOUSE_STAFF` receive an allowlisted view: no `costPrice`, `minimumPrice`, `expectedMarginPct`, `deadStockCostValue`, `pricingEvaluation`, or margin/markdown config; `pricing` contains only `sellingPrice` and `factors` is `[]`.
 
@@ -226,3 +228,15 @@ The minimal Notification Center is a per-user inbox over existing `Notification`
 - `POST /notifications/read-all` marks unread rows for the authenticated user as read.
 - `userId = null` notification rows are not exposed by the minimal inbox because broadcast read-state is deferred.
 - Realtime delivery, push/SSE/WebSocket, broadcast recipient expansion, and read-receipt tables are not part of this API.
+
+## Admin — chống phá hoại (2026-11-19)
+
+Tất cả dưới `/api/v1/admin/ops`, yêu cầu role `ADMIN`, ghi `audit_logs`. Lưu trong `system_settings` (không migration).
+
+- `POST /stores/purge` — `{ storeIds[1..100], dryRun?, blockCreators?, reason?, actorPassword? }`. `dryRun: true` = xem trước chỉ đọc (không cần mật khẩu). Xóa thật cần `reason` + `actorPassword`; chỉ xóa cửa hàng chưa có dữ liệu thật, kiểm tra lại trong transaction có khóa dòng lúc thực thi. Trạng thái từng shop: `DELETABLE | DELETED | SKIPPED | NOT_FOUND | FAILED`, kèm `creator` (IP/thiết bị từ nhật ký `STORE_REGISTERED`, hoặc `null`). `blockCreators: true` chặn vĩnh viễn IP/thiết bị của các shop **đã xóa thành công** qua danh sách chặn IP/thiết bị; kết quả riêng trong `blocks` (`BLOCKED | ALREADY_BLOCKED | FAILED`).
+- `GET|POST /security/ip-blocks`, `DELETE /security/ip-blocks/:id` — chặn IP/CIDR (403 `IP_BLOCKED`).
+- `GET|POST /security/device-blocks`, `DELETE /security/device-blocks/:id` — chặn `X-Device-Id` / `X-Device-Fp` (403 `DEVICE_BLOCKED`).
+- `GET /security/ip-activity` — IP truy cập nhiều nhất, audit theo IP, đăng ký gần đây kèm IP/thiết bị.
+- `GET /security/signup-email-policy` — danh sách tên miền email: có sẵn, từ env `SIGNUP_BLOCKED_EMAIL_DOMAINS`, do admin thêm, và chế độ chỉ cho phép.
+- `PUT /settings/ops.signup.blockedEmailDomains` `{ value: string[] }` và `PUT /settings/ops.signup.emailAllowlist` `{ value: { enabled, domains[] } }` — chuẩn hóa, loại trùng, khớp tên miền và tên miền con; danh sách chặn luôn ưu tiên; không cho bật danh sách cho phép rỗng. Có hiệu lực ngay (đọc DB mỗi lượt đăng ký).
+- Tắt đăng ký: setting có sẵn `signup.enabled` (`PUT /api/v1/admin/system/settings/signup.enabled`) — `/auth/send-register-otp` và `/auth/register` trả 403.

@@ -151,6 +151,72 @@ describe('ImportExportService - Production-Grade Bulk Data Processing', () => {
       expect(result.invalidRows).toBe(1);
       expect(result.issues[0].message).toContain('requires an existing SKU');
     });
+
+    it('Assigns sequential SP1, SP2... on empty store, fills missing gaps (SP4, SP5), and continues at SP11 after SP10', async () => {
+      (prisma as any).importJob.create.mockResolvedValue({ id: 'job_sp_seq', status: 'PREVIEWED' });
+      (prisma as any).importJobItem.createMany.mockResolvedValue({ count: 4 });
+
+      // Case 1: Web UI upload with autoAssignSpCodes -> empty store gets SP1, SP2, SP3 even for KiotViet / blank codes
+      (prisma.stockItem.findMany as jest.Mock).mockResolvedValueOnce([]);
+      (prisma.product.findMany as jest.Mock).mockResolvedValueOnce([]);
+      const emptyRes = await service.previewImport(1, 100, {
+        mode: 'CREATE_ONLY',
+        autoAssignSpCodes: true,
+        items: [
+          { categoryName: 'Đồ uống', categoryCode: 'DU', productName: 'Trà xanh', productCode: 'KV01', sku: 'KV01', costPrice: 6000, sellingPrice: 10000, initialQuantity: 5, minStockLevel: 2, maxStockLevel: 100 },
+          { categoryName: 'Đồ uống', categoryCode: 'DU', productName: 'Nước suối', productCode: '', sku: '', costPrice: 3000, sellingPrice: 6000, initialQuantity: 10, minStockLevel: 2, maxStockLevel: 100 },
+          { categoryName: 'Đồ uống', categoryCode: 'DU', productName: 'Sữa tươi', productCode: 'KV03', sku: 'KV03', costPrice: 7000, sellingPrice: 12000, initialQuantity: 8, minStockLevel: 2, maxStockLevel: 100 },
+        ],
+      });
+      expect(emptyRes.validRows).toBe(3);
+      expect(emptyRes.previewItems.map((i) => i.sku)).toEqual(['SP1', 'SP2', 'SP3']);
+      expect(emptyRes.previewItems.map((i) => i.productCode)).toEqual(['SP1', 'SP2', 'SP3']);
+
+      // Case 2: Store has SP1..SP10 EXCEPT SP4 and SP5 are empty -> fills SP4, SP5 first, then SP11, SP12
+      const existing1To10Minus4And5 = [1, 2, 3, 6, 7, 8, 9, 10].map((n) => ({
+        id: n,
+        sku: `SP${n}`,
+        name: `Sản phẩm cũ ${n}`,
+        isActive: true,
+        product: { code: `SP${n}`, name: `Sản phẩm cũ ${n}` },
+      }));
+      (prisma.stockItem.findMany as jest.Mock).mockResolvedValueOnce(existing1To10Minus4And5);
+      (prisma.product.findMany as jest.Mock).mockResolvedValueOnce(
+        existing1To10Minus4And5.map((x) => ({ code: x.sku, name: x.name }))
+      );
+
+      const gapRes = await service.previewImport(1, 100, {
+        mode: 'CREATE_ONLY',
+        items: [
+          // Even when the imported Excel file numbered rows starting from SP1..SP4, new products fill SP4, SP5, SP11, SP12!
+          { categoryName: 'Bánh kẹo', categoryCode: 'BK', productName: 'Bánh Oreo Mới', productCode: 'SP1', sku: 'SP1', costPrice: 10000, sellingPrice: 15000, initialQuantity: 12, minStockLevel: 3, maxStockLevel: 100 },
+          { categoryName: 'Bánh kẹo', categoryCode: 'BK', productName: 'Kẹo Dẻo Mới', productCode: 'SP2', sku: 'SP2', costPrice: 8000, sellingPrice: 13000, initialQuantity: 20, minStockLevel: 3, maxStockLevel: 100 },
+          { categoryName: 'Bánh kẹo', categoryCode: 'BK', productName: 'Snack Khoai Tây', productCode: 'SP3', sku: 'SP3', costPrice: 5000, sellingPrice: 9000, initialQuantity: 15, minStockLevel: 3, maxStockLevel: 100 },
+          { categoryName: 'Bánh kẹo', categoryCode: 'BK', productName: 'Socola Hạnh Nhân', productCode: 'SP4', sku: 'SP4', costPrice: 20000, sellingPrice: 32000, initialQuantity: 6, minStockLevel: 2, maxStockLevel: 100 },
+        ],
+      });
+
+      expect(gapRes.validRows).toBe(4);
+      expect(gapRes.invalidRows).toBe(0);
+      expect(gapRes.previewItems.map((i) => i.sku)).toEqual(['SP4', 'SP5', 'SP11', 'SP12']);
+      expect(gapRes.previewItems.map((i) => i.productCode)).toEqual(['SP4', 'SP5', 'SP11', 'SP12']);
+
+      // Case 3: Direct API caller passing an explicit custom SKU without autoAssignSpCodes preserves custom SKU & productCode
+      (prisma.stockItem.findMany as jest.Mock).mockResolvedValueOnce(existing1To10Minus4And5);
+      (prisma.product.findMany as jest.Mock).mockResolvedValueOnce([]);
+      const customSkuRes = await service.previewImport(1, 100, {
+        mode: 'CREATE_ONLY',
+        items: [
+          { categoryName: 'Import Cat', categoryCode: 'CAT_IMP', productName: 'Import Prod', productCode: 'PROD_IMP_999', sku: 'SKU_IMPORT_JOB_999', costPrice: 30000, sellingPrice: 60000, initialQuantity: 8, minStockLevel: 2, maxStockLevel: 50 },
+          { categoryName: 'Import Cat', categoryCode: 'CAT_IMP', productName: 'Blank SKU Prod', productCode: '', sku: '', costPrice: 10000, sellingPrice: 20000, initialQuantity: 3, minStockLevel: 1, maxStockLevel: 20 },
+        ],
+      });
+      expect(customSkuRes.previewItems[0].sku).toBe('SKU_IMPORT_JOB_999');
+      expect(customSkuRes.previewItems[0].productCode).toBe('PROD_IMP_999');
+      expect(customSkuRes.previewItems[0].autoAssignedSp).toBe(false);
+      expect(customSkuRes.previewItems[1].sku).toBe('SP4');
+      expect(customSkuRes.previewItems[1].autoAssignedSp).toBe(true);
+    });
   });
 
   describe('Step 2: Batch Commit Execution via Job ID', () => {
@@ -421,6 +487,52 @@ describe('ImportExportService - Production-Grade Bulk Data Processing', () => {
       const ownerCsv = await service.exportProductsCsv(1, 'SHOP_OWNER');
       expect(ownerCsv).toContain('Cost Price');
       expect(ownerCsv).toContain('50000');
+    });
+  });
+
+  describe('Price & Cost Cap (1,000,000,000 đ)', () => {
+    it('Flags rows with costPrice or sellingPrice > 1,000,000,000 as ERROR in previewImport', async () => {
+      (prisma.stockItem.findMany as jest.Mock).mockResolvedValue([]);
+      (prisma as any).importJob.create.mockResolvedValue({ id: 'job_price_cap', status: 'PREVIEWED' });
+      (prisma as any).importJobItem.createMany.mockResolvedValue({ count: 2 });
+
+      const result = await service.previewImport(1, 100, {
+        items: [
+          {
+            categoryName: 'Đồ uống',
+            categoryCode: 'DO-UONG',
+            productName: 'Nước suối (lệch cột mã vạch sang giá vốn)',
+            productCode: 'SP901',
+            sku: 'SP901',
+            costPrice: 8934563000011,
+            sellingPrice: 12000,
+            initialQuantity: 10,
+            minStockLevel: 0,
+            maxStockLevel: 1000,
+          },
+          {
+            categoryName: 'Đồ uống',
+            categoryCode: 'DO-UONG',
+            productName: 'Nước ngọt (lệch cột mã vạch sang giá bán)',
+            productCode: 'SP902',
+            sku: 'SP902',
+            costPrice: 10000,
+            sellingPrice: 8934563000012,
+            initialQuantity: 10,
+            minStockLevel: 0,
+            maxStockLevel: 1000,
+          },
+        ],
+      });
+
+      expect(result.invalidRows).toBe(2);
+      expect(result.validRows).toBe(0);
+      expect(result.issues).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ row: 1, field: 'costPrice', severity: 'ERROR' }),
+          expect.objectContaining({ row: 2, field: 'sellingPrice', severity: 'ERROR' }),
+        ])
+      );
     });
   });
 });

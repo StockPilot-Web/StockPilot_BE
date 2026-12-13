@@ -4,6 +4,7 @@ import { ConflictError, ForbiddenError, NotFoundError } from '../../common/error
 import { z } from 'zod';
 import { createStaffSchema, updateStaffSchema } from './user.schema';
 import { AuditLogService } from '../../common/services/audit-log.service';
+import { logger } from '../../common/logger';
 
 export class UserService {
   async createStaff(storeId: number, input: z.infer<typeof createStaffSchema>, actorUserId?: number) {
@@ -85,31 +86,66 @@ export class UserService {
 
     if (userIds.length > 0) {
       try {
-        const orderStats = await prisma.order.groupBy({
-          by: ['createdById'],
-          where: {
-            storeId,
-            createdById: { in: userIds },
-            status: { in: ['CONFIRMED', 'FULFILLED'] },
-          },
-          _count: {
-            id: true,
-          },
-          _sum: {
-            totalAmount: true,
-          },
-        });
+        const [orderStats, completedReturns] = await Promise.all([
+          prisma.order.groupBy({
+            by: ['createdById'],
+            where: {
+              storeId,
+              createdById: { in: userIds },
+              status: { in: ['CONFIRMED', 'FULFILLED'] },
+            },
+            _count: {
+              id: true,
+            },
+            _sum: {
+              totalAmount: true,
+            },
+          }),
+          prisma.returnOrder.findMany({
+            where: {
+              storeId,
+              status: 'COMPLETED',
+              order: {
+                storeId,
+                createdById: { in: userIds },
+                status: { in: ['CONFIRMED', 'FULFILLED'] },
+              },
+            },
+            select: {
+              totalRefundAmount: true,
+              order: {
+                select: {
+                  createdById: true,
+                },
+              },
+            },
+          }),
+        ]);
+
+        // Attribute completed refunds to the original order creator so staff sales stay net of returns.
+        const refundedByUser = new Map<number, number>();
+        for (const ret of completedReturns) {
+          const ownerId = ret.order?.createdById;
+          if (ownerId !== null && ownerId !== undefined) {
+            refundedByUser.set(
+              ownerId,
+              (refundedByUser.get(ownerId) || 0) + Number(ret.totalRefundAmount || 0)
+            );
+          }
+        }
 
         for (const stat of orderStats) {
           if (stat.createdById !== null && stat.createdById !== undefined) {
+            const grossTotal = Number(stat._sum.totalAmount || 0);
+            const refundTotal = refundedByUser.get(stat.createdById) || 0;
             statsMap.set(stat.createdById, {
               completedOrdersCount: stat._count.id || 0,
-              totalAmountPaid: Number(stat._sum.totalAmount || 0),
+              totalAmountPaid: Math.max(0, Math.round((grossTotal - refundTotal) * 100) / 100),
             });
           }
         }
       } catch (err) {
-        console.error('Failed to aggregate user order stats:', err);
+        logger.error('aggregate_user_order_stats_failed', { storeId, error: err });
       }
     }
 

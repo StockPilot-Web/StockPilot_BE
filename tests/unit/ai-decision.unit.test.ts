@@ -109,12 +109,41 @@ describe('AiDecisionService', () => {
       expect(llm.complete.mock.calls[0][0].input).toContain('RULES ANSWER');
     });
 
+    it('forces English instructions for an English question and does not reuse the Vietnamese cache', async () => {
+      const { service, llm } = makeService();
+      llm.complete.mockResolvedValue(llmOk('AI ENGLISH ANSWER'));
+
+      const result = await service.chat(1, 'Which products are low in stock?', undefined, 'SHOP_OWNER', 7);
+
+      expect(result).toMatchObject({ answer: 'AI ENGLISH ANSWER', source: 'AI' });
+      const request = llm.complete.mock.calls[0][0];
+      expect(request.instructions).toContain('FINAL LANGUAGE REQUIREMENT: Answer entirely in English');
+      expect(request.instructions).not.toContain('FINAL LANGUAGE REQUIREMENT: Answer entirely in Vietnamese');
+    });
+
     it('returns the financial restriction message without calling the model', async () => {
       const rules = { answerQuestion: jest.fn().mockResolvedValue({ answer: FINANCIAL_DATA_RESTRICTED_MESSAGE, actionLinks: [] }) };
       const { service, llm } = makeService({ rules });
       const result = await service.chat(1, 'Lãi bao nhiêu?', undefined, 'WAREHOUSE_STAFF', 8);
       expect(result.answer).toBe(FINANCIAL_DATA_RESTRICTED_MESSAGE);
       expect(llm.complete).not.toHaveBeenCalled();
+    });
+
+    it('persists conversationId on aiInteraction when provided', async () => {
+      const { service, llm, prisma } = makeService();
+      llm.complete.mockResolvedValue(llmOk('AI THREAD ANSWER'));
+
+      const result = await service.chat(1, 'Tồn kho thế nào?', undefined, 'SHOP_OWNER', 7, 'conv-abc-123');
+
+      expect(result).toMatchObject({ answer: 'AI THREAD ANSWER', source: 'AI', conversationId: 'conv-abc-123' });
+      expect(prisma.aiInteraction.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          storeId: 1,
+          userId: 7,
+          conversationId: 'conv-abc-123',
+        }),
+        select: { id: true },
+      });
     });
   });
 
@@ -156,7 +185,12 @@ describe('AiDecisionService', () => {
       expect(llm.complete).not.toHaveBeenCalled();
       expect(prisma.aiInteraction.create).not.toHaveBeenCalled();
       expect(prisma.pricingRecommendation.findMany.mock.calls[0][0].where).toEqual({
-        storeId: 1, status: 'PENDING', action: { not: 'MAINTAIN' }, OR: [{ expiresAt: null }, { expiresAt: { gt: NOW } }],
+        storeId: 1,
+        status: 'PENDING',
+        engineVersion: 'DECISION_ENGINE_V2.3',
+        stockItem: { is: { isActive: true, product: { is: { isActive: true } } } },
+        action: { not: 'MAINTAIN' },
+        OR: [{ expiresAt: null }, { expiresAt: { gt: NOW } }],
       });
       expect(prisma.alert.findMany.mock.calls[0][0].where).toEqual({ storeId: 1, status: 'OPEN' });
     });

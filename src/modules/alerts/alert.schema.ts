@@ -16,7 +16,7 @@ export const alertListQuerySchema = z.object({
       if (!val || val.toUpperCase() === 'ALL') return undefined;
       return val.toUpperCase();
     })
-    .pipe(z.enum(['LOW_STOCK', 'STOCKOUT', 'OVERSTOCK', 'SLOW_MOVING', 'DEAD_STOCK', 'UNUSUAL_DEMAND']).optional()),
+    .pipe(z.enum(['LOW_STOCK', 'STOCKOUT', 'OVERSTOCK', 'SLOW_MOVING', 'DEAD_STOCK', 'UNUSUAL_DEMAND', 'PRICE_ANOMALY']).optional()),
   severity: z
     .string()
     .optional()

@@ -109,6 +109,8 @@ CSV exports do not pass through JSON response masking. Export routes therefore e
 
 Secrets must never be committed.
 
+OTP codes must never be written to application logs or terminal fallbacks. When an email/SMS provider is unavailable, the delivery result is reported as simulated and unsent.
+
 Do not log:
 
 - passwords
@@ -121,6 +123,13 @@ Do not log:
 Per-store payment credentials are stored in `store_payment_configs` and encrypted with AES-256-GCM using `PAYMENT_CONFIG_ENCRYPTION_KEY`. The key must be a 32-byte base64 value or 64-character hex value in production. Payment config APIs never return raw API keys, checksum keys, or encrypted credential blobs.
 
 POS cash payment records do not store provider credentials. Payment metadata must not include raw provider secrets, tokens, or customer payment credentials.
+
+MoMo payment hardening:
+
+- MoMo IPN settlement requires a valid HMAC-SHA256 signature and an amount equal to the server-side payment amount. Browser callbacks never settle an order directly.
+- MoMo create/query endpoints are fixed to `https://payment.momo.vn`; client-supplied URLs are ignored and private-network SSRF targets are not accepted.
+- MoMo secrets in the legacy runtime configuration file are encrypted with `PAYMENT_CONFIG_ENCRYPTION_KEY`. Plaintext legacy entries are rejected and must be re-entered after rotating any previously exposed credential.
+- MoMo payment schemas do not accept client-controlled item prices; totals are calculated from the server catalog.
 
 ## AI Data Minimization
 

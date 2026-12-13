@@ -2,11 +2,12 @@ import crypto from 'crypto';
 import { PaymentMethod, PaymentProvider, PaymentStatus, Prisma, PrismaClient } from '@prisma/client';
 import { PayOS } from '@payos/node';
 import { prisma as defaultPrisma } from '../../config/db';
-import { NotFoundError, ValidationError } from '../../common/errors/app-error';
+import { ConflictError, InsufficientStockError, NotFoundError, ValidationError } from '../../common/errors/app-error';
 import { SecretEncryptionService } from '../../common/services/secret-encryption.service';
 import { PAYOS_CONFIG_UNREADABLE_MESSAGE } from '../store-payment-config/store-payment-config.service';
 import { StockLedgerService } from '../inventory/stock-ledger.service';
 import { BusinessSyncService } from '../../common/services/business-sync.service';
+import { logger } from '../../common/logger';
 
 export interface CreatePayosLinkItem {
   stockItemId: number;
@@ -54,7 +55,7 @@ export class PosPayosService {
       return { clientId, apiKey, checksumKey };
     } catch (err) {
       // Configured but unreadable (encryption key changed): say so instead of "not configured".
-      console.error(`[PayOS] Không thể giải mã credentials cho storeId ${storeId}:`, err);
+      logger.error('payos_credentials_decrypt_failed', { storeId, error: err });
       throw new ValidationError(PAYOS_CONFIG_UNREADABLE_MESSAGE);
     }
   }
@@ -138,7 +139,18 @@ export class PosPayosService {
    * Tạo link thanh toán PayOS VietQR cho đơn hàng POS
    * Giá bán và tổng tiền được tính toán ĐỘC QUYỀN trên backend từ Database
    */
-  async createPaymentLink(storeId: number, userId: number, input: CreatePayosLinkInput) {
+  async createPaymentLink(storeId: number, userId: number, input: CreatePayosLinkInput, clientRequestKey?: string) {
+    if (clientRequestKey) {
+      const existing = await this.db.order.findFirst({
+        where: { storeId, clientRequestKey },
+        include: { payments: true },
+      });
+      const savedResponse = (existing?.payments[0]?.metadataJson as any)?.paymentResponse;
+      if (savedResponse) return savedResponse;
+      if (existing) {
+        throw new ConflictError('Yêu cầu PayOS trước đó đang chờ đối soát; không tạo thêm payment mới');
+      }
+    }
     // 1. Kiểm tra cấu hình PayOS của cửa hàng
     const creds = await this.getStorePayosCredentials(storeId);
     if (!creds) {
@@ -168,6 +180,9 @@ export class PosPayosService {
         storeId,
         id: { in: itemIds },
         isActive: true,
+        // Same rule as cash sales: a discontinued product must not get a QR the customer can pay
+        // (stock could then never be deducted and the paid order would be stuck).
+        product: { isActive: true },
       },
     });
 
@@ -268,6 +283,7 @@ export class PosPayosService {
     const order = await this.db.order.create({
       data: {
         storeId,
+        clientRequestKey,
         orderNumber,
         status: 'DRAFT',
         customerName: input.customerName || 'Khách lẻ',
@@ -284,6 +300,7 @@ export class PosPayosService {
         payments: {
           create: {
             storeId,
+            clientRequestKey,
             provider: PaymentProvider.PAYOS,
             method: PaymentMethod.PAYOS,
             amount: totalAmount,
@@ -306,8 +323,8 @@ export class PosPayosService {
 
     // 9. Gọi PayOS tạo Payment Link bằng SDK chính thức (timeout 10s)
     const description = `POS ${orderCode}`.slice(0, 25);
-    const cancelUrl = 'https://stockpilot.vn/pos/cancel';
-    const returnUrl = 'https://stockpilot.vn/pos/success';
+    const cancelUrl = process.env.PAYOS_CANCEL_URL || `https://${process.env.TENANT_ROOT_DOMAIN || 'taphoasandg.com'}/pos/cancel`;
+    const returnUrl = process.env.PAYOS_RETURN_URL || `https://${process.env.TENANT_ROOT_DOMAIN || 'taphoasandg.com'}/pos/success`;
 
     let payosData: any;
     let createError: any = null;
@@ -359,7 +376,7 @@ export class PosPayosService {
           const recQrImageUrl = reconciledData.qrCode
             ? `https://api.qrserver.com/v1/create-qr-code/?size=350x350&data=${encodeURIComponent(reconciledData.qrCode)}`
             : '';
-          return {
+          const response = {
             orderId: order.id,
             orderNumber: order.orderNumber,
             orderCode,
@@ -373,6 +390,18 @@ export class PosPayosService {
             checkoutUrl: reconciledData.checkoutUrl,
             status: 'PENDING',
           };
+          await this.db.payment.updateMany({
+            where: { orderId: order.id, provider: PaymentProvider.PAYOS },
+            data: {
+              metadataJson: {
+                orderCode,
+                source: 'POS_PAYOS',
+                warehouseId: warehouse.id,
+                paymentResponse: response,
+              },
+            },
+          });
+          return response;
         }
 
         // Khi kết quả từ PayOS là không chắc chắn: KHÔNG XÓA đơn hàng/payment để tránh mất dấu giao dịch nếu khách hàng quét mã hoặc Webhook đến sau!
@@ -387,7 +416,7 @@ export class PosPayosService {
           },
         }).catch(() => {});
 
-        console.error(`[PayOS] Hết thời gian chờ tạo link order ${order.orderNumber}. Giữ trạng thái PENDING để đối soát an toàn.`);
+        logger.error('payos_create_link_timeout', { orderNumber: order.orderNumber, message: createError?.message });
         throw new ValidationError(
           `Kết nối đến PayOS bị gián đoạn hoặc hết thời gian chờ: ${createError.message || 'ETIMEDOUT'}. Đơn hàng được giữ lại để đối soát tự động.`
         );
@@ -398,7 +427,7 @@ export class PosPayosService {
       await this.db.orderItem.deleteMany({ where: { orderId: order.id } }).catch(() => {});
       await this.db.order.delete({ where: { id: order.id } }).catch(() => {});
 
-      console.error(`[PayOS] Tạo Payment Link bị từ chối rõ ràng cho order ${order.orderNumber}:`, createError?.message);
+      logger.error('payos_create_link_rejected', { orderNumber: order.orderNumber, message: createError?.message });
       throw new ValidationError(`PayOS từ chối yêu cầu: ${createError?.message || 'Không thể tạo link thanh toán'}`);
     }
 
@@ -408,7 +437,7 @@ export class PosPayosService {
           ? `https://img.vietqr.io/image/${payosData.bin}-${payosData.accountNumber}-compact2.png?amount=${totalNumber}&addInfo=${encodeURIComponent(description)}&accountName=${encodeURIComponent(payosData.accountName)}`
           : '');
 
-    return {
+    const response = {
       orderId: order.id,
       orderNumber: order.orderNumber,
       orderCode,
@@ -422,6 +451,18 @@ export class PosPayosService {
       checkoutUrl: payosData.checkoutUrl,
       status: 'PENDING',
     };
+    await this.db.payment.updateMany({
+      where: { orderId: order.id, provider: PaymentProvider.PAYOS },
+      data: {
+        metadataJson: {
+          orderCode,
+          source: 'POS_PAYOS',
+          warehouseId: warehouse.id,
+          paymentResponse: response,
+        },
+      },
+    });
+    return response;
   }
 
   /**
@@ -480,7 +521,7 @@ export class PosPayosService {
 
       payosRes = await payOS.paymentRequests.get(orderCode);
     } catch (err: any) {
-      console.error(`[PayOS Polling] Lỗi kiểm tra trạng thái orderCode ${orderCode}:`, err?.message);
+      logger.error('payos_polling_error', { orderCode, message: err?.message });
       return { isPaid: false, status: payment.status, error: err?.message };
     }
 
@@ -512,75 +553,7 @@ export class PosPayosService {
       }
 
       const now = new Date();
-      const warehouse = await this.db.warehouse.findFirst({ where: { storeId, isDefault: true, isActive: true } });
-
-      if (!warehouse) {
-        throw new NotFoundError('Không tìm thấy kho hàng mặc định đang hoạt động để xuất kho');
-      }
-
-      let isTransitioned = false;
-
-      try {
-        await this.db.$transaction(async (tx) => {
-          // Atomic update có điều kiện: chỉ update khi status đang là PENDING
-          const updateResult = await tx.payment.updateMany({
-            where: {
-              id: payment.id,
-              status: PaymentStatus.PENDING,
-            },
-            data: {
-              status: PaymentStatus.PAID,
-              paidAt: now,
-              metadataJson: payosRes || undefined,
-            },
-          });
-
-          if (updateResult.count === 0) {
-            // Đã có luồng khác (Webhook hoặc Polling song song) gạch nợ thành công
-            return;
-          }
-
-          isTransitioned = true;
-
-          // Cập nhật Order CONFIRMED
-          await tx.order.update({
-            where: { id: order.id },
-            data: { status: 'CONFIRMED', confirmedAt: now },
-          });
-
-          // Trừ tồn kho thực tế với Idempotency Key duy nhất
-          await StockLedgerService.atomicDeduct(
-            tx,
-            {
-              storeId,
-              warehouseId: warehouse.id,
-              userId: order.createdById ?? null,
-              referenceType: 'POS_SALE',
-              referenceId: order.orderNumber,
-              idempotencyKey: `POS_PAYOS_DEDUCT_${order.id}`,
-              note: `Thanh toán tự động qua PayOS #${orderCode}`,
-            },
-            'ORDER_FULFILL',
-            order.items.map((it: any) => ({ stockItemId: it.stockItemId, quantity: it.quantity }))
-          );
-
-          // Cập nhật Order FULFILLED
-          await tx.order.update({
-            where: { id: order.id },
-            data: { status: 'FULFILLED', fulfilledAt: now },
-          });
-        });
-      } catch (transErr: any) {
-        if (!isConcurrentSettlementConflict(transErr)) throw transErr;
-        console.warn(`[PayOS Polling] Xung đột xử lý đơn ${order.orderNumber}:`, transErr?.message);
-      }
-
-      // Kích hoạt đồng bộ rủi ro & doanh thu CHỈ KHI luồng này thực sự chuyển trạng thái
-      if (isTransitioned) {
-        BusinessSyncService.getInstance(this.db)
-          .syncAfterSale(storeId, order.items.map((it: any) => it.stockItemId))
-          .catch((err) => console.error('[PayOS Polling] syncAfterSale error:', err));
-      }
+      await this.settlePaidPayment(payment, storeId, now, payosRes, `Thanh toán tự động qua PayOS #${orderCode}`);
 
       return {
         isPaid: true,
@@ -645,7 +618,7 @@ export class PosPayosService {
     })) as any;
 
     if (!payment || !payment.order) {
-      console.warn(`[PayOS Webhook] Không tìm thấy Payment với orderCode ${orderCode}`);
+      logger.warn('payos_webhook_payment_not_found', { orderCode });
       return { success: false, message: 'Payment not found' };
     }
 
@@ -655,14 +628,14 @@ export class PosPayosService {
     // 2. Lấy cấu hình Checksum Key của đúng Store đó
     const creds = await this.getStorePayosCredentials(storeId);
     if (!creds) {
-      console.error(`[PayOS Webhook] Store ${storeId} chưa cấu hình hoặc đã tắt PayOS`);
+      logger.error('payos_webhook_store_not_configured', { storeId, orderCode });
       throw new ValidationError('Cửa hàng chưa kích hoạt cấu hình cổng PayOS');
     }
 
     // 3. Xác thực chữ ký số bằng Checksum Key của Cửa hàng
     const isValidSignature = this.verifyPayosSignature(payload.data, signature, creds.checksumKey);
     if (!isValidSignature) {
-      console.error(`[PayOS Webhook] Chữ ký không hợp lệ cho Store ${storeId}, orderCode: ${orderCode}`);
+      logger.error('payos_webhook_invalid_signature', { storeId, orderCode });
       throw new ValidationError('Chữ ký số Webhook không hợp lệ');
     }
 
@@ -685,14 +658,14 @@ export class PosPayosService {
 
     // 4b. Nếu đơn hàng đã bị hủy trước đó mà lại nhận được Webhook báo thành công
     if (payment.status === PaymentStatus.CANCELED || order.status === 'CANCELED') {
-      console.warn(`[PayOS Webhook] Nhận được thanh toán cho đơn hàng đã bị hủy: ${order.orderNumber}`);
+      logger.warn('payos_webhook_canceled_order_paid', { orderNumber: order.orderNumber, orderCode });
       return { success: true, message: 'Payment received for canceled order' };
     }
 
     // 5. Đối soát số tiền giao dịch
     const expectedAmount = Math.round(Number(payment.amount));
     if (amount !== undefined && Number(amount) !== expectedAmount) {
-      console.error(`[PayOS Webhook] Lệch số tiền: PayOS báo ${amount}, đơn hàng yêu cầu ${expectedAmount}`);
+      logger.error('payos_webhook_amount_mismatch', { orderNumber: order.orderNumber, reportedAmount: amount, expectedAmount });
       throw new ValidationError('Số tiền thanh toán không khớp với đơn hàng');
     }
 
@@ -702,41 +675,34 @@ export class PosPayosService {
     }
 
     // 7. Atomic transaction cập nhật trạng thái & trừ kho an toàn concurrency
-    const now = new Date();
-    const warehouse = await this.db.warehouse.findFirst({ where: { storeId, isDefault: true, isActive: true } });
+    await this.settlePaidPayment(payment, storeId, new Date(), payload.data, `Thanh toán VietQR PayOS Webhook #${orderCode}`);
 
+    return { success: true, orderNumber: order.orderNumber };
+  }
+
+  /**
+   * Gạch nợ một thanh toán PayOS đã được xác nhận: PENDING → PAID, trừ kho, đơn → FULFILLED.
+   * Dùng chung cho Webhook và Polling; chỉ luồng thực sự chuyển trạng thái mới kích hoạt đồng bộ.
+   */
+  private async settlePaidPayment(payment: any, storeId: number, now: Date, metadata: any, note: string) {
+    const order = payment.order;
+    const warehouse = await this.db.warehouse.findFirst({ where: { storeId, isDefault: true, isActive: true } });
     if (!warehouse) {
-      throw new NotFoundError('Không tìm thấy kho hàng mặc định để xuất kho');
+      throw new NotFoundError('Không tìm thấy kho hàng mặc định đang hoạt động để xuất kho');
     }
 
     let isTransitioned = false;
-
     try {
       await this.db.$transaction(async (tx) => {
+        // Atomic update có điều kiện: chỉ update khi status đang là PENDING
         const updateResult = await tx.payment.updateMany({
-          where: {
-            id: payment.id,
-            status: PaymentStatus.PENDING,
-          },
-          data: {
-            status: PaymentStatus.PAID,
-            paidAt: now,
-            metadataJson: payload.data,
-          },
+          where: { id: payment.id, status: PaymentStatus.PENDING },
+          data: { status: PaymentStatus.PAID, paidAt: now, metadataJson: metadata || undefined },
         });
-
-        if (updateResult.count === 0) {
-          // Luồng khác đã gạch nợ trước, thoát êm ái
-          return;
-        }
+        if (updateResult.count === 0) return; // Luồng khác (Webhook/Polling) đã gạch nợ trước
 
         isTransitioned = true;
-
-        await tx.order.update({
-          where: { id: order.id },
-          data: { status: 'CONFIRMED', confirmedAt: now },
-        });
-
+        await tx.order.update({ where: { id: order.id }, data: { status: 'CONFIRMED', confirmedAt: now } });
         await StockLedgerService.atomicDeduct(
           tx,
           {
@@ -746,30 +712,44 @@ export class PosPayosService {
             referenceType: 'POS_SALE',
             referenceId: order.orderNumber,
             idempotencyKey: `POS_PAYOS_DEDUCT_${order.id}`,
-            note: `Thanh toán VietQR PayOS Webhook #${orderCode}`,
+            note,
           },
           'ORDER_FULFILL',
           order.items.map((it: any) => ({ stockItemId: it.stockItemId, quantity: it.quantity }))
         );
-
-        await tx.order.update({
-          where: { id: order.id },
-          data: { status: 'FULFILLED', fulfilledAt: now },
-        });
+        await tx.order.update({ where: { id: order.id }, data: { status: 'FULFILLED', fulfilledAt: now } });
       });
     } catch (transErr: any) {
+      // Lỗi xuất kho (hết hàng, sản phẩm ngừng bán hoặc bị xóa sau khi tạo QR) trong khi tiền đã vào tài khoản:
+      // vẫn ghi PAID để PayOS ngừng retry, nhưng để đơn ở DRAFT vì CONFIRMED nghĩa là đã trừ kho
+      // (cancelOrder sẽ hoàn kho cho CONFIRMED). Chủ cửa hàng xác nhận đơn sau khi bổ sung hàng.
+      if (
+        transErr instanceof InsufficientStockError ||
+        transErr instanceof ValidationError ||
+        transErr instanceof NotFoundError
+      ) {
+        const marked = await this.db.payment.updateMany({
+          where: { id: payment.id, storeId, status: PaymentStatus.PENDING },
+          data: {
+            status: PaymentStatus.PAID,
+            paidAt: now,
+            metadataJson: { ...(metadata || {}), reconciliationRequired: true, lastError: transErr.message },
+          },
+        });
+        if (marked.count > 0) {
+          logger.error('payos_paid_reconciliation_required', { orderNumber: order.orderNumber, message: transErr.message });
+        }
+        return;
+      }
       // Rethrow real failures so PayOS retries the webhook instead of treating an unsettled order as done.
       if (!isConcurrentSettlementConflict(transErr)) throw transErr;
-      console.warn(`[PayOS Webhook] Trùng thanh toán hoặc xung đột đơn ${order.orderNumber}:`, transErr?.message);
+      logger.warn('payos_concurrent_settlement_conflict', { orderNumber: order.orderNumber, message: transErr?.message });
     }
 
-    // Kích hoạt đồng bộ rủi ro & doanh thu CHỈ KHI luồng này thực sự chuyển đổi trạng thái
     if (isTransitioned) {
       BusinessSyncService.getInstance(this.db)
         .syncAfterSale(storeId, order.items.map((it: any) => it.stockItemId))
-        .catch((err) => console.error('[PayOS Webhook] syncAfterSale error:', err));
+        .catch((err) => logger.error('payos_sync_after_sale_error', { orderNumber: order.orderNumber, error: err }));
     }
-
-    return { success: true, orderNumber: order.orderNumber };
   }
 }

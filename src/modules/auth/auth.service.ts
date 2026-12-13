@@ -18,11 +18,9 @@ import { AuditLogService } from '../../common/services/audit-log.service';
 import { LoginGuardService } from '../../common/services/login-guard.service';
 import { TwoFactorService } from '../../common/services/two-factor.service';
 import { isValidTenantCode, normalizeTenantCode } from '../../common/utils/tenant-slug';
+import { SignupEmailPolicyService } from '../../common/services/signup-email-policy.service';
 import { sendPasswordResetOtpEmail, sendRegisterOtpEmail } from '../../common/services/email.service';
-import { sendPasswordResetOtpSms } from '../../common/services/sms.service';
-
-// Store in-memory OTPs for registration verification (email -> { otp, expiresAt })
-const registerOtpStore = new Map<string, { otp: string; expiresAt: Date }>();
+import { TurnstileService } from '../../common/services/turnstile.service';
 
 export class AuthService {
   private prisma: PrismaClient;
@@ -31,9 +29,22 @@ export class AuthService {
     this.prisma = customPrisma || defaultPrisma;
   }
 
-  async sendRegisterOtp(input: z.infer<typeof sendRegisterOtpSchema>) {
+  async sendRegisterOtp(
+    input: z.infer<typeof sendRegisterOtpSchema>,
+    meta?: { clientIp?: string }
+  ) {
     await this.assertSignupEnabled();
+
+    // 0. Xác thực bảo vệ CAPTCHA (chống spam, bot account, DDoS SMTP)
+    if (env.TURNSTILE_SECRET_KEY && process.env.NODE_ENV !== 'test') {
+      const captchaRes = await TurnstileService.verify(input.turnstileToken, meta?.clientIp);
+      if (!captchaRes.success) {
+        throw new ValidationError(captchaRes.error || 'Xác thực bảo mật CAPTCHA không thành công');
+      }
+    }
+
     const email = input.email.toLowerCase().trim();
+    await SignupEmailPolicyService.assertAllowed(email, this.prisma);
 
     // 1. Kiểm tra email đã tồn tại hay chưa
     const existingUser = await this.prisma.user.findUnique({
@@ -57,12 +68,38 @@ export class AuthService {
       }
     }
 
-    // 3. Sinh OTP 6 chữ số ngẫu nhiên
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    // 3. Kiểm tra cooldown 60 giây nếu vừa gửi OTP cho email này (chống spam flooding)
+    const existingOtp = await this.prisma.registrationOtp.findFirst({
+      where: { email, consumedAt: null, expiresAt: { gt: new Date() } },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (
+      existingOtp &&
+      Date.now() - existingOtp.sentAt.getTime() < 60_000 &&
+      process.env.NODE_ENV !== 'test'
+    ) {
+      const waitSeconds = Math.ceil((60_000 - (Date.now() - existingOtp.sentAt.getTime())) / 1000);
+      throw new ValidationError(`Vui lòng đợi ${waitSeconds} giây trước khi yêu cầu gửi lại mã OTP.`);
+    }
+
+    // Sinh OTP 6 chữ số ngẫu nhiên
+    const otp = crypto.randomInt(100000, 1_000_000).toString();
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 phút
 
-    // Lưu vào bộ nhớ
-    registerOtpStore.set(email, { otp, expiresAt });
+    // Persist only a hash and bind the attempt to the registration identity.
+    await this.prisma.registrationOtp.updateMany({
+      where: { email, consumedAt: null },
+      data: { consumedAt: new Date() },
+    });
+    await this.prisma.registrationOtp.create({
+      data: {
+        email,
+        otpHash: hashToken(otp),
+        fullName: input.fullName?.trim() || '',
+        storeCode: input.storeCode ? normalizeTenantCode(input.storeCode) : '',
+        expiresAt,
+      },
+    });
 
     // 4. Gửi email chứa mã OTP
     const emailResult = await sendRegisterOtpEmail({
@@ -85,22 +122,49 @@ export class AuthService {
     return publicResult;
   }
 
-  async registerOwner(input: z.infer<typeof registerSchema>, meta?: { userAgent?: string; ipAddress?: string }) {
+  async registerOwner(
+    input: z.infer<typeof registerSchema>,
+    meta?: { userAgent?: string; ipAddress?: string; deviceId?: string | null; fingerprint?: string | null }
+  ) {
     await this.assertSignupEnabled();
+
+    // 0. Kiểm tra token CAPTCHA nếu client gửi kèm trong payload đăng ký
+    if (env.TURNSTILE_SECRET_KEY && process.env.NODE_ENV !== 'test' && input.turnstileToken) {
+      const captchaRes = await TurnstileService.verify(input.turnstileToken, meta?.ipAddress);
+      if (!captchaRes.success) {
+        throw new ValidationError(captchaRes.error || 'Xác thực bảo mật CAPTCHA không thành công');
+      }
+    }
+
     const email = input.email.toLowerCase().trim();
+    await SignupEmailPolicyService.assertAllowed(email, this.prisma);
+
+    let registrationOtpId: number | null = null;
 
     // 1. Xác thực mã OTP đăng ký (bắt buộc trong production)
     if (input.otp) {
-      const stored = registerOtpStore.get(email);
-      if (!stored || stored.expiresAt < new Date()) {
-        registerOtpStore.delete(email);
+      const stored = await this.prisma.registrationOtp.findFirst({
+        where: { email, consumedAt: null, expiresAt: { gt: new Date() } },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (!stored) {
         throw new ValidationError('Mã OTP xác thực đã hết hạn hoặc không tồn tại. Vui lòng bấm gửi lại mã OTP');
       }
 
-      if (stored.otp !== input.otp.trim()) {
-        throw new ValidationError('Mã OTP xác thực không chính xác. Vui lòng kiểm tra lại hộp thư email');
+      if (stored.otpHash !== hashToken(input.otp.trim()) || stored.fullName !== input.fullName.trim() || stored.storeCode !== normalizeTenantCode(input.storeCode)) {
+        const attempts = stored.attempts + 1;
+        await this.prisma.registrationOtp.update({ where: { id: stored.id }, data: { attempts } });
+        if (attempts >= 5) {
+          await this.prisma.registrationOtp.update({ where: { id: stored.id }, data: { consumedAt: new Date() } });
+          throw new ValidationError(
+            'Bạn đã nhập sai mã OTP quá 5 lần. Mã xác thực đã bị hủy để đảm bảo an toàn. Vui lòng bấm gửi lại mã OTP mới.'
+          );
+        }
+        throw new ValidationError(
+          `Mã OTP xác thực không chính xác (còn ${5 - attempts} lần thử). Vui lòng kiểm tra lại hộp thư email`
+        );
       }
-      registerOtpStore.delete(email);
+      registrationOtpId = stored.id;
     } else if (process.env.NODE_ENV === 'production') {
       throw new ValidationError('Mã OTP xác thực là bắt buộc');
     }
@@ -128,13 +192,23 @@ export class AuthService {
       throw new ConflictError('Mã cửa hàng (Store Code) đã tồn tại');
     }
 
-    // Xóa OTP sau khi kiểm tra hợp lệ
-    registerOtpStore.delete(email);
-
     const passwordHash = await hashPassword(input.password);
 
     // Atomic Transaction: Create Store + Default Warehouse + Owner User + Initial AuthSession
-    return this.prisma.$transaction(async (tx) => {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+      if (input.otp) {
+        const consumed = await tx.registrationOtp.updateMany({
+          where: {
+            id: registrationOtpId ?? -1,
+            consumedAt: null,
+          },
+          data: { consumedAt: new Date() },
+        });
+        if (consumed.count !== 1) {
+          throw new ValidationError('Mã OTP đã được sử dụng hoặc không còn hiệu lực. Vui lòng gửi mã mới');
+        }
+      }
       const store = await tx.store.create({
         data: {
           name: input.storeName.trim(),
@@ -195,6 +269,9 @@ export class AuthService {
           storeId: store.id,
           storeCode: store.code,
           ownerUserId: user.id,
+          // Device signals, so an admin can block the machine behind junk sign-ups.
+          deviceId: meta?.deviceId ?? null,
+          fingerprint: meta?.fingerprint ?? null,
         },
         ipAddress: meta?.ipAddress,
         userAgent: meta?.userAgent,
@@ -232,7 +309,13 @@ export class AuthService {
           refreshToken,
         },
       };
-    });
+      });
+    } catch (error: any) {
+      if (error?.code === 'P2002') {
+        throw new ConflictError('Email hoặc mã cửa hàng vừa được đăng ký bởi một yêu cầu khác. Vui lòng kiểm tra lại và đăng nhập.');
+      }
+      throw error;
+    }
   }
 
   private async assertSignupEnabled() {
@@ -254,8 +337,11 @@ export class AuthService {
     const attempt = { userId: user?.id ?? null, storeId: user?.storeId ?? null, ipAddress: meta?.ipAddress, userAgent: meta?.userAgent };
     await loginGuard.assertNotLocked(input.email, attempt);
 
-    if (!user || !user.isActive || (user.storeId && !user.store?.isActive)) {
-      await loginGuard.recordFailure(input.email, user ? 'INACTIVE_ACCOUNT' : 'UNKNOWN_ACCOUNT', attempt);
+    if (!user) {
+      await loginGuard.recordFailure(input.email, 'UNKNOWN_ACCOUNT', attempt);
+      // Keep the external response identical to wrong-password failures so
+      // callers cannot enumerate registered email addresses. The precise
+      // reason remains available in the internal login guard/audit record.
       throw new UnauthenticatedError('Tài khoản hoặc mật khẩu không chính xác');
     }
 
@@ -263,6 +349,18 @@ export class AuthService {
     if (!isMatch) {
       await loginGuard.recordFailure(input.email, 'WRONG_PASSWORD', attempt);
       throw new UnauthenticatedError('Tài khoản hoặc mật khẩu không chính xác');
+    }
+
+    // Only disclose lock status after password verification so unauthenticated callers
+    // cannot enumerate whether an email exists or is locked.
+    if (!user.isActive) {
+      await loginGuard.recordFailure(input.email, 'INACTIVE_ACCOUNT', attempt);
+      throw new UnauthenticatedError('Tài khoản của bạn đã bị khóa. Vui lòng liên hệ quản trị viên hoặc chủ cửa hàng.');
+    }
+
+    if (user.storeId && !user.store?.isActive) {
+      await loginGuard.recordFailure(input.email, 'INACTIVE_ACCOUNT', attempt);
+      throw new UnauthenticatedError('Cửa hàng của bạn đang bị tạm khóa. Vui lòng liên hệ quản trị viên để được hỗ trợ.');
     }
 
     // Xác thực 2 lớp: chỉ áp dụng cho ADMIN đã tự bật (mặc định tắt)
@@ -472,26 +570,40 @@ export class AuthService {
   }
 
   async updateMe(userId: number, input: z.infer<typeof updateProfileSchema>) {
-    const user = await this.prisma.user.update({
-      where: { id: userId },
-      data: {
-        ...(input.fullName !== undefined ? { fullName: input.fullName.trim() } : {}),
-      },
-      select: {
-        id: true,
-        email: true,
-        fullName: true,
-        role: true,
-        isActive: true,
-        storeId: true,
-        updatedAt: true,
-      },
+    const user = await this.prisma.$transaction(async (tx) => {
+      const updated = await tx.user.update({
+        where: { id: userId },
+        data: {
+          ...(input.fullName !== undefined ? { fullName: input.fullName.trim() } : {}),
+        },
+        select: {
+          id: true,
+          email: true,
+          fullName: true,
+          role: true,
+          isActive: true,
+          storeId: true,
+          updatedAt: true,
+        },
+      });
+
+      // The store phone is shared store data (receipts, password recovery): only the owner may change it.
+      if (input.phone !== undefined && updated.storeId !== null && updated.role === 'SHOP_OWNER') {
+        await tx.store.update({
+          where: { id: updated.storeId },
+          data: { phone: input.phone.trim() },
+        });
+      }
+
+      return updated;
     });
 
     if (!user.isActive) {
       throw new UnauthenticatedError('Khong tim thay thong tin tai khoan');
     }
 
+    // The caller can refresh /auth/me for the latest store profile. Avoid a second
+    // read here so the update contract remains compatible with lightweight test doubles.
     return user;
   }
 
@@ -509,10 +621,12 @@ export class AuthService {
       const localPhone = rawDigits.startsWith('84') ? '0' + rawDigits.slice(2) : rawDigits;
       const internationalPhone = rawDigits.startsWith('0') ? '84' + rawDigits.slice(1) : rawDigits;
 
-      // Tìm user theo số điện thoại cửa hàng đã đăng ký (hoặc khớp 9 số cuối)
+      // The store phone belongs to the owner: recovery by phone only reaches the SHOP_OWNER account and
+      // only on an exact match (all staff share the store phone; a partial match could pick anyone).
       return this.prisma.user.findFirst({
         where: {
           isActive: true,
+          role: 'SHOP_OWNER',
           store: {
             isActive: true,
             OR: [
@@ -520,10 +634,10 @@ export class AuthService {
               { phone: cleaned },
               { phone: localPhone },
               { phone: `+${internationalPhone}` },
-              { phone: { contains: localPhone.slice(-9) } },
             ],
           },
         },
+        orderBy: { id: 'asc' },
         include: { store: true },
       });
     }
@@ -542,7 +656,7 @@ export class AuthService {
     }
 
     // Sinh mã OTP 6 chữ số ngẫu nhiên và token kèm chữ ký HMAC
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    const otp = crypto.randomInt(100000, 1_000_000).toString();
     const sig = crypto
       .createHmac('sha256', env.JWT_SECRET || 'stockpilot_secret')
       .update(`${user.id}:${otp}:${expiresAt.getTime()}`)
@@ -567,25 +681,15 @@ export class AuthService {
 
     let sendResult = { sent: false, simulated: false };
 
-    if (input.email) {
-      // Gửi email chứa mã OTP về Gmail
-      const emailResult = await sendPasswordResetOtpEmail({
-        to: user.email,
-        name: user.fullName,
-        otp,
-        expiresMinutes: 15,
-      });
-      sendResult = { sent: emailResult.sent, simulated: emailResult.simulated || false };
-    } else if (input.phone) {
-      // Gửi SMS chứa mã OTP đến số điện thoại
-      const smsResult = await sendPasswordResetOtpSms({
-        phone: input.phone,
-        name: user.fullName,
-        otp,
-        expiresMinutes: 15,
-      });
-      sendResult = { sent: smsResult.sent, simulated: smsResult.simulated || false };
-    }
+    // The OTP always goes to the account's own Gmail over SMTP (also when the request came by phone):
+    // never to a number or address typed by the requester.
+    const emailResult = await sendPasswordResetOtpEmail({
+      to: user.email,
+      name: user.fullName,
+      otp,
+      expiresMinutes: 15,
+    });
+    sendResult = { sent: emailResult.sent, simulated: emailResult.simulated || false };
 
     if (process.env.NODE_ENV !== 'production') {
       publicResult.resetToken = rawToken;
@@ -793,9 +897,23 @@ export class AuthService {
     }
 
     const newPasswordHash = await hashPassword(input.newPassword);
-    await this.prisma.user.update({
-      where: { id: userId },
-      data: { passwordHash: newPasswordHash },
+    // A changed password must end every existing session (a stolen device stays logged out), audited.
+    await this.prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: userId },
+        data: { passwordHash: newPasswordHash },
+      });
+      await tx.authSession.updateMany({
+        where: { userId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      await AuditLogService.create(tx, {
+        storeId: user.storeId,
+        userId,
+        action: 'PASSWORD_CHANGED',
+        entityType: 'USER',
+        entityId: userId,
+      });
     });
 
     return { success: true, message: 'Đổi mật khẩu thành công' };

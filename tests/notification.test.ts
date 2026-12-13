@@ -89,4 +89,39 @@ describe('NotificationService', () => {
     });
     expect(result).toEqual({ updatedCount: 3 });
   });
+
+  it('hides PRICE_ANOMALY alerts and past-day orders created by other users when includePricing is false (WAREHOUSE_STAFF)', async () => {
+    prisma.alert = { findMany: jest.fn().mockResolvedValue([{ id: 77 }]) };
+    prisma.order = { findMany: jest.fn().mockResolvedValue([{ id: 501 }]) };
+    prisma.notification.findMany
+      .mockResolvedValueOnce([{ entityId: '501' }, { entityId: '502' }]) // candidate ORDER notifications
+      .mockResolvedValueOnce([{ id: 2, storeId: 10, userId: 20, entityType: 'ORDER', entityId: '502', isRead: false }]);
+    prisma.notification.count.mockResolvedValue(1);
+
+    const result = await service.list(10, 20, { page: 1, limit: 20 }, { includePricing: false });
+
+    expect(prisma.order.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          storeId: 10,
+          id: { in: [501, 502] },
+          createdAt: { lt: expect.any(Date) },
+          OR: [{ createdById: null }, { createdById: { not: 20 } }],
+        }),
+      })
+    );
+    expect(prisma.notification.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          storeId: 10,
+          userId: 20,
+          AND: [
+            { NOT: { entityType: 'ALERT', entityId: { in: ['77'] } } },
+            { NOT: { entityType: 'ORDER', entityId: { in: ['501'] } } },
+          ],
+        }),
+      })
+    );
+    expect(result.items).toHaveLength(1);
+  });
 });

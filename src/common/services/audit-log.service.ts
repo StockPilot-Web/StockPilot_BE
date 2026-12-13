@@ -26,19 +26,26 @@ export class AuditLogService {
   }
 
   static async create(client: AuditClient, entry: AuditLogEntry) {
-    return client.auditLog.create({
-      data: {
-        storeId: entry.storeId ?? null,
-        userId: entry.userId ?? null,
-        action: entry.action,
-        entityType: entry.entityType,
-        entityId: entry.entityId === undefined || entry.entityId === null ? null : String(entry.entityId),
-        beforeJson: entry.beforeJson === undefined ? undefined : AuditLogService.sanitizeJson(entry.beforeJson),
-        afterJson: entry.afterJson === undefined ? undefined : AuditLogService.sanitizeJson(entry.afterJson),
-        ipAddress: entry.ipAddress ?? null,
-        userAgent: entry.userAgent ?? null,
-      },
-    });
+    return client.auditLog.create({ data: AuditLogService.toData(entry) });
+  }
+
+  /** Several entries in one INSERT (keeps hot transactions such as POS checkout short). */
+  static async createMany(client: AuditClient, entries: AuditLogEntry[]) {
+    return client.auditLog.createMany({ data: entries.map((entry) => AuditLogService.toData(entry)) });
+  }
+
+  private static toData(entry: AuditLogEntry) {
+    return {
+      storeId: entry.storeId ?? null,
+      userId: entry.userId ?? null,
+      action: entry.action,
+      entityType: entry.entityType,
+      entityId: entry.entityId === undefined || entry.entityId === null ? null : String(entry.entityId),
+      beforeJson: entry.beforeJson === undefined ? undefined : AuditLogService.sanitizeJson(entry.beforeJson),
+      afterJson: entry.afterJson === undefined ? undefined : AuditLogService.sanitizeJson(entry.afterJson),
+      ipAddress: entry.ipAddress ?? null,
+      userAgent: entry.userAgent ?? null,
+    };
   }
 }
 

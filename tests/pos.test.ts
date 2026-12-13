@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { NotFoundError } from '../src/common/errors/app-error';
 import { PosService } from '../src/modules/pos/pos.service';
+import { createPosSaleSchema } from '../src/modules/pos/pos.schema';
 
 function createMockPrisma() {
   const prisma: any = {
@@ -11,7 +12,7 @@ function createMockPrisma() {
     stockMovement: { create: jest.fn() },
     order: { create: jest.fn(), update: jest.fn() },
     payment: { create: jest.fn() },
-    auditLog: { create: jest.fn() },
+    auditLog: { create: jest.fn(), createMany: jest.fn() },
     $transaction: jest.fn((callback) => callback(prisma)),
   };
   return prisma;
@@ -101,9 +102,12 @@ describe('PosService', () => {
     const result = await service.createCashSale(
       1,
       99,
-      { paymentMethod: 'CASH', discountAmount: 1000, items: [{ stockItemId: 7, quantity: 2 }] },
+      { paymentMethod: 'CASH', discountAmount: 1000, items: [{ stockItemId: 7, quantity: 2, price: 12000 }] },
       'POS_SALE_CREATE:1:key'
     );
+
+    const createdOrder = prisma.order.create.mock.calls[0][0].data;
+    expect(createdOrder.items.create[0].unitPriceSnapshot.toString()).toBe('12000');
 
     expect(prisma.order.create).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -138,21 +142,16 @@ describe('PosService', () => {
         clientRequestKey: 'POS_SALE_CREATE:1:key:PAYMENT',
       }),
     });
-    expect(prisma.auditLog.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ action: 'POS_SALE_CREATED', entityType: 'ORDER', entityId: '10' }),
-    });
-    expect(prisma.auditLog.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ action: 'PAYMENT_CREATED', entityType: 'PAYMENT', entityId: '20' }),
-    });
-    expect(prisma.auditLog.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ action: 'PAYMENT_PAID', entityType: 'PAYMENT', entityId: '20' }),
-    });
-    expect(prisma.auditLog.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ action: 'ORDER_CONFIRMED', entityType: 'ORDER', entityId: '10' }),
-    });
-    expect(prisma.auditLog.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ action: 'ORDER_FULFILLED', entityType: 'ORDER', entityId: '10' }),
-    });
+    const auditRows = prisma.auditLog.createMany.mock.calls[0][0].data;
+    expect(auditRows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ action: 'POS_SALE_CREATED', entityType: 'ORDER', entityId: '10' }),
+        expect.objectContaining({ action: 'PAYMENT_CREATED', entityType: 'PAYMENT', entityId: '20' }),
+        expect.objectContaining({ action: 'PAYMENT_PAID', entityType: 'PAYMENT', entityId: '20' }),
+        expect.objectContaining({ action: 'ORDER_CONFIRMED', entityType: 'ORDER', entityId: '10' }),
+        expect.objectContaining({ action: 'ORDER_FULFILLED', entityType: 'ORDER', entityId: '10' }),
+      ])
+    );
     expect(result.order.status).toBe('FULFILLED');
     expect(result.receipt.total.toString()).toBe('29000');
   });
@@ -169,5 +168,13 @@ describe('PosService', () => {
     expect(prisma.order.create).not.toHaveBeenCalled();
     expect(prisma.payment.create).not.toHaveBeenCalled();
     expect(prisma.auditLog.create).not.toHaveBeenCalled();
+  });
+
+  it('only accepts CASH on the cash-sale endpoint so a sale cannot be recorded as paid via PayOS', () => {
+    const items = [{ stockItemId: 7, quantity: 1 }];
+    expect(createPosSaleSchema.safeParse({ items }).data?.paymentMethod).toBe('CASH');
+    for (const method of ['PAYOS', 'BANK_TRANSFER', 'MOMO']) {
+      expect(createPosSaleSchema.safeParse({ paymentMethod: method, items }).success).toBe(false);
+    }
   });
 });
