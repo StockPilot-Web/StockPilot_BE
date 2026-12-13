@@ -39,24 +39,26 @@ function sendAttachment(load: (req: Request) => Promise<{ data: Uint8Array; mime
 }
 
 export const supportController = {
-  // Store side: storeId always comes from the authenticated user.
+  // Store side: storeId and userId always come from the authenticated caller.
   listStoreTickets: handle(async (req) => {
-    const result = await service.listStoreTickets(req.user!.storeId!, req.query as any);
+    const result = await service.listStoreTickets(req.user!.storeId!, req.user!.userId, req.query as any);
     return { body: { data: result.items, pagination: result.pagination } };
   }),
-  countStoreUnread: handle(async (req) => ({ body: { data: await service.countStoreUnread(req.user!.storeId!) } })),
+  countStoreUnread: handle(async (req) => ({ body: { data: await service.countStoreUnread(req.user!.storeId!, req.user!.userId) } })),
   createTicket: handle(async (req) => ({
     status: 201,
     body: { data: await service.createTicket(req.user!.storeId!, req.user!.userId, req.body, filesOf(req)) },
   })),
   getStoreTicket: handle(async (req) => ({
-    body: { data: await service.getStoreTicket(req.user!.storeId!, Number(req.params.id)) },
+    body: { data: await service.getStoreTicket(req.user!.storeId!, req.user!.userId, Number(req.params.id)) },
   })),
   replyAsStore: handle(async (req) => ({
     status: 201,
     body: { data: await service.replyAsStore(req.user!.storeId!, req.user!.userId, Number(req.params.id), req.body.body, filesOf(req)) },
   })),
-  getStoreAttachment: sendAttachment((req) => service.getStoreAttachment(req.user!.storeId!, Number(req.params.attachmentId))),
+  getStoreAttachment: sendAttachment((req) =>
+    service.getStoreAttachment(req.user!.storeId!, req.user!.userId, Number(req.params.attachmentId))
+  ),
 
   // Admin side
   listAdminTickets: handle(async (req) => {
