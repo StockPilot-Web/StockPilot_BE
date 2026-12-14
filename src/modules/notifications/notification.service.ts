@@ -15,6 +15,9 @@ function getVietnamStartOfToday(now: Date = new Date()): Date {
   return new Date(Date.UTC(vnNow.getUTCFullYear(), vnNow.getUTCMonth(), vnNow.getUTCDate(), -7, 0, 0, 0));
 }
 
+const SYNC_THROTTLE_MS = 30_000;
+const lastSyncByViewer = new Map<string, number>();
+
 export class NotificationService {
   constructor(private readonly prisma: PrismaClient = defaultPrisma) {}
 
@@ -165,9 +168,15 @@ export class NotificationService {
   async list(storeId: number, userId: number, query: NotificationListQuery, options: NotificationViewerOptions = {}) {
     const includePricing = options.includePricing !== false;
 
-    // Tự động đồng bộ các sự kiện thực tế trong kho và cửa hàng (bỏ qua khi chạy test)
+    // Tự động đồng bộ các sự kiện thực tế trong kho và cửa hàng (bỏ qua khi test, throttle 30s/user tránh ghi DB dày đặc khi polling)
     if (process.env.NODE_ENV !== 'test') {
-      await this.syncRealNotifications(storeId, userId, { includePricing });
+      const syncKey = `${storeId}:${userId}:${includePricing ? 1 : 0}`;
+      const nowMs = Date.now();
+      const lastSync = lastSyncByViewer.get(syncKey) || 0;
+      if (nowMs - lastSync >= SYNC_THROTTLE_MS) {
+        lastSyncByViewer.set(syncKey, nowMs);
+        await this.syncRealNotifications(storeId, userId, { includePricing });
+      }
     }
 
     const page = query.page || 1;

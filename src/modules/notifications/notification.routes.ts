@@ -15,6 +15,7 @@ notificationRouter.use(requireStoreScope);
 notificationRouter.use(requireRole(...storeOperatorRoles));
 
 notificationRouter.post('/push-token', (req, res, next) => controller.registerPushToken(req, res, next));
+notificationRouter.delete('/push-token', (req, res, next) => controller.unregisterPushToken(req, res, next));
 notificationRouter.post('/test-push', requireRole(Role.SHOP_OWNER), (req, res, next) => controller.testPush(req, res, next));
 notificationRouter.get('/restock-proposals', requireRole(Role.SHOP_OWNER), (req, res, next) =>
   controller.listRestockProposals(req, res, next)

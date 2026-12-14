@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { prisma } from '../../config/db';
-import { generateAccessToken } from '../../common/utils/jwt';
+import { ForbiddenError } from '../../common/errors/app-error';
 import { scannerService } from './scanner.service';
 
 const EXPO_PROJECT_ID = process.env.EXPO_PROJECT_ID || 'd110abc6-8b30-4959-8df7-7528b7134272';
@@ -80,11 +80,16 @@ export class ScannerController {
 
   /**
    * POST /api/v1/scanner/pair
-   * Direct pairing endpoint: accepts a 6-character code generated on Web POS.
-   * If valid and unexpired, returns a scoped token so the mobile device can immediately pair and scan.
+   * Authenticated pairing endpoint: binds the logged-in mobile user to their own 6-character Web POS session.
+   * Never mints or switches user JWTs (prevents cross-role privilege escalation via visible POS codes).
    */
   async pairSession(req: Request, res: Response, next: NextFunction) {
     try {
+      const caller = req.user;
+      if (!caller?.storeId) {
+        return res.status(403).json({ success: false, error: { message: 'User is not associated with a store' } });
+      }
+
       const code = (req.body?.code || '').toUpperCase().trim();
       if (!code || code.length !== 6) {
         return res.status(400).json({ success: false, error: { message: 'Vui lòng nhập đúng 6 ký tự mã ghép nối.' } });
@@ -95,32 +100,39 @@ export class ScannerController {
         return res.status(404).json({ success: false, error: { message: 'Mã ghép nối không hợp lệ hoặc đã hết hạn.' } });
       }
 
-      const store = await prisma.store.findUnique({
-        where: { id: session.storeId },
-        select: { id: true, name: true, code: true },
-      });
+      if (session.storeId !== caller.storeId) {
+        throw new ForbiddenError('Mã ghép nối không thuộc cửa hàng của bạn.');
+      }
 
-      const user = await prisma.user.findUnique({
-        where: { id: session.userId },
-        select: { id: true, email: true, fullName: true, role: true, storeId: true },
-      });
+      if (session.userId !== caller.userId) {
+        throw new ForbiddenError(
+          'Mã ghép nối này thuộc về tài khoản khác trong cửa hàng. Vui lòng dùng đúng mã POS của tài khoản bạn đang đăng nhập.'
+        );
+      }
 
-      const token = generateAccessToken({
-        userId: session.userId,
-        email: user?.email || 'scanner@stockpilot.vn',
-        role: user?.role || 'WAREHOUSE_STAFF',
-        storeId: session.storeId,
-      });
+      const [store, user] = await Promise.all([
+        prisma.store.findFirst({
+          where: { id: caller.storeId, isActive: true },
+          select: { id: true, name: true, code: true },
+        }),
+        prisma.user.findFirst({
+          where: { id: caller.userId, storeId: caller.storeId, isActive: true },
+          select: { id: true, email: true, fullName: true, role: true, storeId: true },
+        }),
+      ]);
+
+      if (!store || !user) {
+        throw new ForbiddenError('Tài khoản hoặc cửa hàng hiện không còn hoạt động.');
+      }
 
       return res.status(200).json({
         success: true,
         data: {
-          token,
           code: session.code,
           label: session.label,
           expiresAt: session.expiresAt,
-          store: store || { id: session.storeId, name: 'Cửa hàng POS', code: 'STORE' },
-          user: user || { id: session.userId, email: 'scanner@stockpilot.vn', fullName: 'Thiết bị quét', role: 'WAREHOUSE_STAFF' },
+          store,
+          user,
         },
       });
     } catch (err) {
@@ -187,12 +199,12 @@ export class ScannerController {
    */
   getSession(req: Request, res: Response, next: NextFunction) {
     try {
-      const { storeId } = req.user!;
+      const { storeId, userId } = req.user!;
       if (!storeId) {
         return res.status(403).json({ success: false, error: { message: 'User is not associated with a store' } });
       }
       const { code } = req.params;
-      const session = scannerService.getSession(code.toUpperCase(), storeId);
+      const session = scannerService.getSession(code.toUpperCase(), storeId, userId);
       return res.json({
         success: true,
         data: {
@@ -214,11 +226,14 @@ export class ScannerController {
    */
   subscribeToSession(req: Request, res: Response, next: NextFunction) {
     try {
-      const { storeId } = req.user!;
+      const { storeId, userId } = req.user!;
       if (!storeId) {
         return res.status(403).json({ success: false, error: { message: 'User is not associated with a store' } });
       }
       const { code } = req.params;
+
+      // Validate ownership BEFORE flushing 200 SSE headers so unauthorized callers get 403/404 JSON
+      scannerService.getSession(code.toUpperCase(), storeId, userId);
 
       // Set SSE headers
       res.setHeader('Content-Type', 'text/event-stream');
@@ -231,7 +246,7 @@ export class ScannerController {
       res.write(`event: connected\ndata: ${JSON.stringify({ code, message: 'Scanner session connected' })}\n\n`);
 
       // Register this SSE client
-      scannerService.registerSseClient(code.toUpperCase(), storeId, res);
+      scannerService.registerSseClient(code.toUpperCase(), storeId, res, userId);
 
       // Send heartbeat every 25s to keep connection alive
       const heartbeat = setInterval(() => {
@@ -258,14 +273,14 @@ export class ScannerController {
    */
   async processScan(req: Request, res: Response, next: NextFunction) {
     try {
-      const { storeId } = req.user!;
+      const { storeId, userId } = req.user!;
       if (!storeId) {
         return res.status(403).json({ success: false, error: { message: 'User is not associated with a store' } });
       }
       const { code } = req.params;
       const { barcode } = req.body;
 
-      const result = await scannerService.processScan(code.toUpperCase(), barcode, storeId);
+      const result = await scannerService.processScan(code.toUpperCase(), barcode, storeId, userId);
 
       return res.json({
         success: true,
@@ -282,12 +297,12 @@ export class ScannerController {
    */
   closeSession(req: Request, res: Response, next: NextFunction) {
     try {
-      const { storeId } = req.user!;
+      const { storeId, userId } = req.user!;
       if (!storeId) {
         return res.status(403).json({ success: false, error: { message: 'User is not associated with a store' } });
       }
       const { code } = req.params;
-      scannerService.closeSession(code.toUpperCase(), storeId);
+      scannerService.closeSession(code.toUpperCase(), storeId, userId);
 
       return res.json({ success: true, data: { message: 'Session closed' } });
     } catch (err) {

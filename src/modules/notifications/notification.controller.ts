@@ -130,6 +130,22 @@ export class NotificationController {
     }
   }
 
+  async unregisterPushToken(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { storeId, userId } = getStoreScopedUser(req);
+      const token = typeof req.body?.token === 'string' ? req.body.token.trim() : undefined;
+      const pushService = PushNotificationService.getInstance(prisma);
+      const result = await pushService.unregisterToken(storeId, userId, token || undefined);
+      return res.status(200).json({
+        success: true,
+        message: 'Đã gỡ đăng ký nhận thông báo đẩy',
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   async testPush(req: Request, res: Response, next: NextFunction) {
     try {
       const { storeId } = getStoreScopedUser(req);

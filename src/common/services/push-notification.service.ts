@@ -138,6 +138,33 @@ export class PushNotificationService {
   }
 
   /**
+   * Unregister push token(s) for a user on logout so shared devices stop receiving previous-user pushes
+   */
+  async unregisterToken(storeId: number, userId: number, token?: string): Promise<{ removed: number }> {
+    const key = this.getStoreSettingKey(storeId);
+    const record = await this.prisma.systemSetting.findUnique({ where: { key } });
+    if (!record || !Array.isArray(record.valueJson)) {
+      return { removed: 0 };
+    }
+
+    const current = record.valueJson as unknown as PushTokenRecord[];
+    const filtered = current.filter((item) => {
+      if (token && item.token === token) return false;
+      if (!token && item.userId === userId) return false;
+      return true;
+    });
+
+    const removed = current.length - filtered.length;
+    if (removed > 0) {
+      await this.prisma.systemSetting.update({
+        where: { key },
+        data: { valueJson: filtered as any, updatedById: userId },
+      });
+    }
+    return { removed };
+  }
+
+  /**
    * Send notification to all registered devices of a store
    */
   async sendToStore(

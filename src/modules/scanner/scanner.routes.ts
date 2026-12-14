@@ -11,12 +11,16 @@ const controller = new ScannerController();
 // GET /api/v1/scanner/expo-url — resolve latest Expo Go launch URL for production channel
 scannerRouter.get('/expo-url', (req, res, next) => controller.getLatestExpoUrl(req, res, next));
 
-// POST /api/v1/scanner/pair — pair mobile scanner with 6-char code from web POS
-scannerRouter.post('/pair', (req, res, next) => controller.pairSession(req, res, next));
-
-// All protected scanner routes require authentication and store scoping
+// All protected scanner routes (including pairing) require authentication and store scoping
 scannerRouter.use(authMiddleware);
 scannerRouter.use(requireStoreScope);
+
+// POST /api/v1/scanner/pair — pair authenticated mobile user with their own 6-char web POS code
+scannerRouter.post(
+  '/pair',
+  requireRole('SHOP_OWNER', 'WAREHOUSE_STAFF'),
+  (req, res, next) => controller.pairSession(req, res, next)
+);
 
 // POST /api/v1/scanner/sessions — create pairing session (mobile app or web initiates)
 scannerRouter.post(

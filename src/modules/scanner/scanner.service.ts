@@ -1,4 +1,5 @@
 import { Response } from 'express';
+import crypto from 'crypto';
 import { prisma } from '../../config/db';
 import { NotFoundError, ForbiddenError, ValidationError } from '../../common/errors/app-error';
 import { logger } from '../../common/logger';
@@ -91,7 +92,7 @@ loadPersistedSessions();
 function generateCode(): string {
   let code = '';
   for (let i = 0; i < 6; i++) {
-    code += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)];
+    code += CODE_CHARS[crypto.randomInt(0, CODE_CHARS.length)];
   }
   return code;
 }
@@ -169,12 +170,15 @@ export class ScannerService {
   }
 
   /**
-   * Get an active session by code, validating storeId ownership.
+   * Get an active session by code, validating storeId (and optional userId) ownership.
    */
-  getSession(code: string, storeId: number): ScanSession {
+  getSession(code: string, storeId: number, userId?: number): ScanSession {
     const session = activeSessions.get(code.toUpperCase());
     if (!session) throw new NotFoundError('Scan session not found or expired');
     if (session.storeId !== storeId) throw new ForbiddenError('Access denied to this scan session');
+    if (userId !== undefined && session.userId !== userId) {
+      throw new ForbiddenError('Access denied: scan session belongs to another user account');
+    }
     if (session.expiresAt < new Date()) {
       activeSessions.delete(code);
       persistSessions();
@@ -201,9 +205,9 @@ export class ScannerService {
   /**
    * Register an SSE client (web browser) to listen for scan events on a session.
    */
-  registerSseClient(code: string, storeId: number, res: Response): void {
+  registerSseClient(code: string, storeId: number, res: Response, userId?: number): void {
     // Validate session first
-    this.getSession(code, storeId);
+    this.getSession(code, storeId, userId);
 
     if (!sseClients.has(code)) {
       sseClients.set(code, []);
@@ -229,7 +233,7 @@ export class ScannerService {
    * Process a barcode scan from the mobile app.
    * Looks up the StockItem by barcode (scoped to store), then pushes SSE event to all web clients.
    */
-  async processScan(code: string, barcode: string, scannerStoreId: number): Promise<{
+  async processScan(code: string, barcode: string, scannerStoreId: number, userId?: number): Promise<{
     stockItemId: number;
     sku: string;
     name: string;
@@ -238,7 +242,7 @@ export class ScannerService {
     productCode: string;
     barcode: string;
   }> {
-    const session = this.getSession(code, scannerStoreId);
+    const session = this.getSession(code, scannerStoreId, userId);
 
     // Look up stock item by barcode, scoped to store
     const stockItem = await prisma.stockItem.findFirst({
@@ -332,8 +336,8 @@ export class ScannerService {
   /**
    * Invalidate/close a scan session.
    */
-  closeSession(code: string, storeId: number): void {
-    const session = this.getSession(code, storeId);
+  closeSession(code: string, storeId: number, userId?: number): void {
+    const session = this.getSession(code, storeId, userId);
     activeSessions.delete(session.code);
     persistSessions();
 

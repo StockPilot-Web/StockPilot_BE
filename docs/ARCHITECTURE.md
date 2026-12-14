@@ -1,95 +1,92 @@
-# Architecture
+# Kiến trúc Hệ thống (Architecture)
 
-## Current Implementation
+## Triển khai Hiện tại
 
-StockPilot backend is a modular monolith REST API. The application is assembled in `src/app.ts`, with feature modules under `src/modules`.
+Backend StockPilot là một REST API theo kiến trúc **Modular Monolith**. Toàn bộ ứng dụng được lắp ráp tại `src/app.ts`, với các phân hệ nghiệp vụ nằm trong `src/modules/`.
 
-Primary layers:
+Các tầng chính:
 
-- Routes map Express paths to controllers.
-- Controllers validate HTTP inputs and call services.
-- Services enforce business rules and transaction boundaries.
-- Prisma models and transactions provide database access.
+- **Routes:** Ánh xạ đường dẫn Express tới các controller và gắn middleware xác thực/phân quyền/validation.
+- **Controllers:** Kiểm tra dữ liệu HTTP đầu vào và điều phối gọi service.
+- **Services:** Thực thi quy tắc nghiệp vụ và quản lý ranh giới transaction.
+- **Prisma & Database:** Truy cập dữ liệu MySQL thông qua Prisma ORM và các transaction nguyên tử.
 
-The current backend is one deployable Node.js process. There is no implemented message broker, event sourcing system, GraphQL API, CQRS split, Redis cache, or microservice decomposition.
+Hiện tại Backend chạy trên một tiến trình Node.js duy nhất; chưa sử dụng message broker riêng, event sourcing, GraphQL, CQRS, Redis cache hay tách microservices.
 
-## Runtime Components
+## Thành phần Vận hành (Runtime Components)
 
-- Backend API: Express and TypeScript
-- Database: MySQL 8.4 / InnoDB
-- ORM: Prisma 5
-- Validation: Zod schemas per module
-- Auth: JWT access tokens plus persisted hashed refresh tokens
-- External AI: assistant endpoints explain authorized deterministic Decision Engine output
+- **Backend API:** Express và TypeScript (Node.js 24 LTS)
+- **Cơ sở dữ liệu:** MySQL 8.0 (Docker Compose Production) / MySQL 8.4 (CI) / InnoDB
+- **ORM:** Prisma 6 (38 models, 21 migrations)
+- **Validation:** Zod schemas theo từng module
+- **Xác thực:** JWT access token kết hợp refresh token băm lưu DB (tùy chọn 2FA TOTP cho `ADMIN`)
+- **AI bên ngoài:** Các endpoint trợ lý giải thích kết quả xác định (deterministic) từ Decision Engine (Gemini / OpenAI / NVIDIA + Groq Whisper + kho vector SQLite cục bộ)
 
-## Modules
+## Danh sách Phân hệ (Modules)
 
-- `auth`: registration, login, refresh rotation, logout, current user
-- `users`: staff creation and listing
-- `categories`: store-scoped category CRUD
-- `products`: product and stock item management
-- `inventory`: inflow, outflow, audit adjustment, balances, movements
-- `orders`: order creation, confirmation, fulfillment, cancellation
-- `pos`: cash POS sale creation using existing order, inventory ledger, payment, and audit tables
-- `returns`: return creation and listing
-- `analytics`: dashboard summaries
-- `import-export`: product import preview/commit and CSV exports
-- `historical-sales`: historical sales preview/commit/listing
-- `daily-sales-summary`: summary rebuild and accounting helpers
-- `stock-takes`: physical count lifecycle and inventory adjustment completion
-- `notifications`: per-user notification inbox listing and read state
-- `decision-engine`: deterministic inventory/pricing analysis
-- `alerts`: alert listing and lifecycle actions
-- `pricing`: recommendation listing and decision actions
-- `assistant`: read-only explanations
+- `auth`: Đăng ký kèm OTP Email, đăng nhập, xoay vòng refresh token, đăng xuất, hồ sơ hiện tại, đổi/khôi phục mật khẩu
+- `users`: Tạo, liệt kê và bật/tắt tài khoản nhân viên kho
+- `categories`: CRUD danh mục theo cửa hàng
+- `products`: Quản lý sản phẩm và biến thể tồn kho (`StockItem`)
+- `inventory`: Nhập kho, xuất kho, điều chỉnh kiểm kê, tồn kho và sổ cái biến động (`StockMovement`)
+- `orders`: Tạo, xác nhận, hoàn tất và hủy đơn hàng
+- `pos`: Bán lẻ tại quầy tiền mặt, thanh toán PayOS VietQR (link/webhook/polling) và nền tảng ví MoMo
+- `returns`: Tạo và liệt kê phiếu trả hàng/hoàn tiền
+- `analytics`: Thống kê tổng quan tài chính & xu hướng bán hàng (tổng hợp SQL)
+- `import-export`: Xem trước/nhập Excel sản phẩm và xuất CSV
+- `historical-sales`: Xem trước/nhập và liệt kê dữ liệu bán hàng lịch sử
+- `daily-sales-summary`: Tổng hợp doanh số ngày và hỗ trợ hạch toán
+- `stock-takes`: Quy trình kiểm kê thực tế và chốt phiếu điều chỉnh tồn kho
+- `notifications`: Trung tâm thông báo theo từng người dùng, trạng thái đã đọc và đề xuất nhập hàng tự hành
+- `decision-engine`: Bộ máy phân tích tồn kho/giá theo công thức xác định
+- `alerts`: Liệt kê và xử lý vòng đời cảnh báo (gồm `PRICE_ANOMALY` chỉ dành cho chủ shop)
+- `pricing`: Danh sách đề xuất giá AI và lịch sử thay đổi giá
+- `assistant`: Trợ lý giải thích chỉ đọc, lịch sử hội thoại, chuyển giọng nói (Whisper) và `AutonomousRestockService`
+- `scanner`: Ghép nối máy quét mã vạch Mobile có xác thực và luồng SSE thời gian thực theo từng tài khoản
+- `tax-support`: Theo dõi ngưỡng doanh thu hộ kinh doanh và xuất sổ doanh thu S1a-HKD (CSV)
+- `store-data`: Xuất sao lưu dữ liệu cửa hàng (JSON/CSV)
+- `support`: Hệ thống vé hỗ trợ 2 chiều (cô lập theo `createdById`) kèm ảnh đính kèm lưu DB
+- `public`: Thống kê trang chủ, bảng giá, trạng thái nền tảng và tiếp nhận Lead tư vấn
+- `audit-logs`: Tra cứu nhật ký kiểm toán bất biến
+- `upload`: Tải ảnh lên Cloudinary (có fallback lưu đĩa cục bộ `/api/v1/upload/files/*`)
+- `admin`: Quản trị nền tảng (người dùng, cửa hàng, leads, thống kê AI, sức khỏe & cấu hình hệ thống)
+- `admin-ops`: Trung tâm bảo mật & vận hành (jobs, mở khóa đăng nhập, chặn IP/thiết bị, sức khỏe thanh toán, SLA hỗ trợ, purge/chuyển chủ cửa hàng, 2FA, thông báo toàn hệ thống)
 
-## Transaction Boundaries
+## Ranh giới Transaction
 
-Critical write flows use transactions where inventory, accounting, idempotency, or status changes must remain consistent. Examples include registration bootstrap, inventory ledger mutations, order confirmation/cancellation/fulfillment, returns, import commit, idempotent mutation recording, and pricing approval.
+Các luồng ghi trọng yếu đều bọc trong transaction để bảo đảm đồng nhất giữa tồn kho, kế toán, idempotency và trạng thái nghiệp vụ: khởi tạo đăng ký cửa hàng, biến động sổ cái kho, xác nhận/hủy/hoàn tất đơn hàng, trả hàng, commit import, lưu idempotency và duyệt đề xuất giá.
 
-Future changes should preserve atomicity for workflows that combine status changes with stock, money, or durable idempotency state.
+## Cô lập Dữ liệu Cửa hàng (Store Isolation)
 
-## Store Isolation
+Các API phạm vi cửa hàng lấy `storeId` từ ngữ cảnh người dùng đã xác thực và middleware RBAC. Mọi tài nguyên thuộc cửa hàng bắt buộc truy vấn/cập nhật kèm điều kiện `storeId`, tuyệt đối không chỉ dựa vào khóa chính `id`.
 
-Store-scoped APIs derive store access from authenticated user context and RBAC middleware. Store-owned resources must be read and mutated with `storeId` checks, not by bare primary key alone.
+Tên miền con `{storeCode}.stockpilot.vn` được phân giải trước khi vào route nghiệp vụ. Ở Production, request phạm vi cửa hàng phải khớp `storeId` của người dùng; `ADMIN` nền tảng không thao tác dữ liệu nghiệp vụ cửa hàng qua các route của chủ shop.
 
-Tenant hostnames are resolved before module routes. Production requests for store-scoped APIs must resolve `{storeCode}.stockpilot.vn` from `Store.code`, where new codes are lowercase DNS-safe tenant slugs and platform-reserved hostnames are rejected. Non-production may use `x-tenant-code` for local testing only. The resolved tenant must match the authenticated user's `storeId`; platform `ADMIN` users do not receive store-scoped access through tenant routes. Legacy stored codes that used underscores remain resolvable through a compatibility lookup from the canonical hyphen slug; this does not rename database records.
-
-Per-store payment provider credentials are stored through a dedicated store payment configuration module. POS cash sales use the existing `Order` lifecycle and create store-scoped `Payment` records. The current PayOS configuration foundation does not create PayOS links, process webhooks, generate receipt PDFs, perform online refunds, or change order/inventory state.
+Thông tin kết nối cổng thanh toán của từng cửa hàng được mã hóa AES-256-GCM trong `store_payment_configs`. Tích hợp PayOS VietQR hỗ trợ tạo mã QR, xác thực webhook HMAC-SHA256, đối soát polling và trừ kho nguyên tử (`PosPayosService`).
 
 ## Decision Engine
 
-The Decision Engine is deterministic TypeScript. It computes inventory risks, alert data, snapshots, and pricing recommendations from authorized store data and persisted configuration. AI must not replace the deterministic formulas or mutate decision outputs.
+Decision Engine là logic TypeScript xác định (deterministic), tính toán rủi ro tồn kho, cảnh báo, snapshot và đề xuất giá từ dữ liệu được phép của cửa hàng. AI tuyệt đối không thay thế công thức hay tự ý thay đổi dữ liệu quyết định.
 
-Read and write paths are separated:
+Tách biệt luồng đọc và luồng ghi:
+- **Đọc:** `GET /decision-engine/sku/:id` và `/overview` trả về `DecisionSnapshot` mới nhất kèm cờ độ tươi (`stale`, `snapshotAt`, `source`). Không ghi DB khi đọc; SKU chưa có snapshot sẽ được tính trong bộ nhớ (`source: LIVE`).
+- **Ghi:** `DecisionEngineService.recomputeSku` khóa dòng `StockItem` theo cửa hàng, tính toán trong transaction và ghi nguyên tử cảnh báo, thông báo, đề xuất giá và snapshot.
+- **Phân tách theo vai trò:** `decision-view.ts` dựng dữ liệu cho nhân viên kho từ allowlist (D9); `sensitiveFieldsMiddleware` đóng vai trò lớp bảo vệ thứ hai.
 
-- Read: `GET /decision-engine/sku/:id` and `/overview` return the latest `DecisionSnapshot` with a freshness flag (`stale`, `snapshotAt`, `source`). They never write; a SKU without a usable snapshot is evaluated in memory (`source: LIVE`).
-- Write: `DecisionEngineService.recomputeSku` locks the StockItem row (store-scoped), evaluates inside the transaction, and writes alerts, notifications, the pricing recommendation, and the snapshot atomically. It is idempotent, so concurrent or repeated runs converge.
-- Role projection: `decision-view.ts` builds the staff view from an allowlist (D9); the sensitive-fields middleware is a second layer.
+Các điểm kích hoạt:
+- **Sau commit:** `BusinessSyncService` đưa SKU vào `DecisionRecomputeQueue` (gom nhóm theo cặp store-SKU trong tiến trình).
+- **Chạy đêm:** `DecisionScheduler` (chạy mặc định ở Production tại `DECISION_NIGHTLY_HOUR` theo `APP_TIMEZONE`) gọi `DecisionJobsService.runNightly` để tổng hợp lại 3 ngày gần nhất, tính lại các SKU hoạt động, hết hạn đề xuất quá hạn và dọn snapshot quá 90 ngày.
+- **Theo yêu cầu:** `POST /decision-engine/recalculate` (Chủ shop) xử lý phân trang theo con trỏ.
+- **Khóa độc quyền:** `DbLeaseService` lưu lease có thời hạn trong `system_settings` để tránh chạy trùng giữa các instance.
 
-Triggers:
+## Trợ lý AI (AI Assistant)
 
-- Post-commit: `BusinessSyncService` enqueues SKUs on `DecisionRecomputeQueue`, an in-process queue that coalesces per (store, SKU) and drains one batch at a time. Business transactions never run the engine. Delivery is at-most-once; the nightly job bounds staleness.
-- Nightly: `DecisionScheduler` (minute ticker, `DECISION_NIGHTLY_HOUR` in `APP_TIMEZONE`, enabled by default only in production) calls `DecisionJobsService.runNightly`. It runs once per business date across instances, rebuilds the last 3 days of summaries, recomputes every active SKU in keyset pages, expires overdue recommendations, and prunes snapshots older than 90 days.
-- On demand: `POST /decision-engine/recalculate` (owner) processes a bounded page per call with a cursor.
-- Exclusivity: `DbLeaseService` keeps expiring leases as internal rows in `system_settings` (no migration; MySQL `GET_LOCK` is connection-bound and does not suit Prisma's pool). Leases only avoid duplicate work; correctness relies on the row lock and idempotency.
+Các endpoint trợ lý chỉ đọc và giải thích dữ liệu đã được phân quyền sẵn, không thay đổi tồn kho, đơn hàng, trả hàng, cảnh báo hay giá bán, và tối giản dữ liệu gửi ra nhà cung cấp AI bên ngoài.
 
-## AI Assistant
+## Cơ sở dữ liệu & Tác vụ nền
 
-Assistant endpoints are read-only explanation wrappers around already authorized deterministic output. They must not mutate inventory, orders, returns, alerts, pricing, or recommendations, and they must minimize data sent to external AI providers.
+Schema thực thi nằm tại `prisma/schema.prisma` cùng lịch sử migration tại `prisma/migrations/`. Tiến trình API tự khởi động `DecisionScheduler` khi `DECISION_SCHEDULER_ENABLED=true` hoặc mặc định ở `NODE_ENV=production` và đóng an toàn khi nhận tín hiệu tắt server.
 
-## Database
+## Triển khai Mục tiêu
 
-The executable database schema is `prisma/schema.prisma`; migration history is `prisma/migrations/`. Database Design v1.2 is the target design, while the consolidated target SQL is a reference artifact rather than the migration ledger.
-
-## Background Jobs
-
-The API process starts the Decision Engine scheduler (nightly reconciliation; see Decision Engine) when `DECISION_SCHEDULER_ENABLED=true`, or by default when `NODE_ENV=production`. On shutdown it stops the scheduler and flushes the post-commit recompute queue. There is no separate worker process or message broker. Other maintenance work is represented by explicit scripts such as `npm run maintenance:rebuild-summary-v10`.
-
-## Deployment Assumptions
-
-The app starts from `dist/server.js` after `npm run build`. Production requires explicit secrets and CORS configuration. The GitHub Actions workflow validates Prisma, applies migrations to MySQL 8.4, lints, builds, and tests.
-
-## Target Architecture
-
-The target remains a production-oriented modular monolith with clear module ownership, strong store isolation, deterministic decision support, and AI as an explanation layer only. Advanced operational features are planned but not fully implemented unless named in `docs/CURRENT_STATE.md`.
+Hệ thống khởi chạy từ `dist/server.js` sau `npm run build`, yêu cầu khai báo đầy đủ biến bí mật và `CORS_ORIGIN` rõ ràng ở Production. Xem thêm kết quả kiểm chứng thực tế tại `docs/full_system_audit_report.md`.

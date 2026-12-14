@@ -158,8 +158,48 @@ export class UserService {
       };
     });
 
+    let storeSummary = {
+      totalStaff: total,
+      ownerCount: items.filter((u) => u.role === 'SHOP_OWNER').length,
+      activeStaff: items.filter((u) => u.isActive).length,
+      totalCompletedOrders: 0,
+      totalAmountPaidAll: 0,
+    };
+
+    try {
+      const [ownerCount, activeStaff, storeOrderAgg, storeReturnAgg] = await Promise.all([
+        prisma.user.count({ where: { storeId, role: 'SHOP_OWNER' } }),
+        prisma.user.count({ where: { storeId, isActive: true } }),
+        prisma.order.aggregate({
+          where: { storeId, status: { in: ['CONFIRMED', 'FULFILLED'] } },
+          _count: { id: true },
+          _sum: { totalAmount: true },
+        }),
+        prisma.returnOrder.aggregate({
+          where: {
+            storeId,
+            status: 'COMPLETED',
+            order: { storeId, status: { in: ['CONFIRMED', 'FULFILLED'] } },
+          },
+          _sum: { totalRefundAmount: true },
+        }),
+      ]);
+      const grossAll = Number(storeOrderAgg._sum.totalAmount || 0);
+      const refundAll = Number(storeReturnAgg._sum.totalRefundAmount || 0);
+      storeSummary = {
+        totalStaff: total,
+        ownerCount,
+        activeStaff,
+        totalCompletedOrders: storeOrderAgg._count.id || 0,
+        totalAmountPaidAll: Math.max(0, Math.round((grossAll - refundAll) * 100) / 100),
+      };
+    } catch (err) {
+      logger.error('aggregate_store_staff_summary_failed', { storeId, error: err });
+    }
+
     return {
       items: itemsWithStats,
+      summary: storeSummary,
       pagination: {
         page,
         limit,

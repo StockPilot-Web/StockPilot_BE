@@ -1,36 +1,30 @@
-# StockPilot scalability plan — 1,000 stores
+# Kế hoạch Mở rộng Quy mô StockPilot — Mục tiêu 1.000 Cửa hàng
 
-## Target
+## Mục tiêu
 
-Support 1,000 active stores with tenant isolation, p95 read latency under 500 ms, p95 write latency under 800 ms, HTTP 5xx below 1%, no exhausted database pool, and background queue lag below 30 seconds in steady state.
+Hỗ trợ 1.000 cửa hàng hoạt động đồng thời với cô lập dữ liệu tuyệt đối, độ trễ đọc p95 dưới 500 ms, độ trễ ghi p95 dưới 800 ms, tỷ lệ lỗi HTTP 5xx dưới 1%, không cạn kiệt pool kết nối CSDL và độ trễ hàng đợi nền dưới 30 giây ở trạng thái ổn định.
 
-## Current baseline findings
+## Kết quả Khảo sát Hiện trạng
 
-- Frontend has TanStack Query, but several pages still use independent Zustand fetches and polling.
-- Notifications poll every 12 seconds; alerts poll every 8 seconds; Sidebar attention polls every 30 seconds.
-- Product and inventory clients default to 500 rows, which is too large for every page refresh at scale.
-- `DATABASE_POOL_SIZE` existed in configuration but was not applied to Prisma before Phase 0.
-- Decision Engine recompute work is still process-local; it cannot be the durable queue when API replicas are added.
+- Frontend đã tích hợp TanStack Query, nhưng một số màn hình vẫn dùng Zustand fetch độc lập và polling định kỳ.
+- Thông báo trên Mobile polling mỗi 8 giây; Web polling thông báo mỗi 12 giây, cảnh báo mỗi 8 giây, Sidebar mỗi 30 giây.
+- Một số màn hình sản phẩm và tồn kho mặc định tải 500 dòng mỗi lần làm mới trang.
+- Hàng đợi tính toán lại của Decision Engine vẫn nằm cục bộ trong tiến trình Node.js; cần chuyển ra worker bền vững nếu chạy nhiều bản sao (replicas) API.
 
-## Phases
+## Các Giai đoạn Thực hiện
 
-1. **Baseline and tenant safety:** apply pool limits, audit heavy queries, cursor pagination, indexes from `EXPLAIN`, request latency metrics, and cross-tenant tests.
-2. **Shared frontend data layer:** migrate dashboard/products/inventory/alerts/orders/pricing to TanStack Query; use tenant-scoped query keys and targeted invalidation; remove duplicate polling.
-3. **Cache and durable jobs:** choose managed Redis and BullMQ/Redis or SQS; move imports, exports, Decision Engine and notifications to durable workers with retry, backoff, idempotency and dead-letter handling.
-4. **Database and infrastructure:** MySQL primary plus read replicas where safe, managed backups/PITR, stateless API replicas behind a load balancer, graceful shutdown and autoscaling.
-5. **Observability and load proof:** OpenTelemetry/metrics, dashboards for API/DB/cache/queue, and k6 ramp-up, steady-state, spike and two-hour soak scenarios.
+1. **Nền tảng & An toàn Tenant:** Áp dụng giới hạn pool kết nối DB, kiểm toán các truy vấn nặng, phân trang dạng cursor, bổ sung index theo `EXPLAIN`, đo đạc latency và viết test cô lập chéo tenant.
+2. **Lớp Dữ liệu Dùng chung ở Frontend:** Chuyển toàn bộ dashboard, sản phẩm, tồn kho, cảnh báo, đơn hàng, định giá sang TanStack Query với query key theo tenant và loại bỏ polling trùng lặp.
+3. **Bộ nhớ đệm & Hàng đợi Bền vững:** Tích hợp Redis và BullMQ (hoặc SQS) cho các tác vụ import, export, Decision Engine và gửi thông báo có cơ chế retry, backoff và dead-letter.
+4. **Cơ sở dữ liệu & Hạ tầng:** MySQL Primary + Read Replicas cho các truy vấn báo cáo, backup tự động có PITR, nhiều API replica phi trạng thái sau Load Balancer và autoscaling.
+5. **Giám sát & Kiểm thử Tải:** Tích hợp OpenTelemetry/metrics, dashboard giám sát API/DB/cache/queue và chạy kịch bản tải k6 (ramp-up, steady-state, spike, soak 2 giờ).
 
-## Immediate Phase 0 change
+## Cập nhật Đã triển khai & Hạng mục Tồn đọng (2026-12)
 
-`backend/src/config/db.ts` now applies `DATABASE_POOL_SIZE` to the Prisma MySQL URL as `connection_limit`. The total pool across all API replicas must remain below the MySQL connection budget.
+- `backend/src/config/db.ts` đã áp dụng `DATABASE_POOL_SIZE` vào chuỗi kết nối Prisma MySQL (`connection_limit`).
+- `analytics.service.ts` và `revenue-ledger.service.ts` đã chuyển sang tổng hợp doanh thu, giá vốn, hoàn trả và xu hướng trực tiếp trong MySQL bằng `$queryRaw` tham số hóa thay vì tải toàn bộ đơn hàng vào bộ nhớ Node.js.
+- Các điểm nghẽn còn lại từ đợt kiểm toán `14/12/2026`: bổ sung composite index cho `stock_items(storeId, barcode)`, `orders(storeId, status, fulfilledAt)`, `return_orders(storeId, createdAt)`; tách `AutonomousRestockService` ra khỏi JSON `system_settings` thành bảng riêng; và giảm tần suất ghi DB của `NotificationService.syncRealNotifications` khi Mobile polling.
 
-## Gates before Redis/queue/infrastructure work
+## Điều kiện Nghiệm thu (Definition of Done)
 
-- Confirm deployment provider and staging environment.
-- Confirm Redis managed service and queue choice.
-- Approve new dependencies (`[DEP]`) and any schema/index migrations.
-- Define production SLOs, traffic shape and load-test budget.
-
-## Definition of done
-
-The system is not declared ready for 1,000 stores until staging load tests provide p50/p95/p99, 5xx, DB pool saturation, replica lag, cache hit ratio, queue lag, and cross-tenant isolation evidence.
+Hệ thống chỉ được tuyên bố sẵn sàng cho 1.000 cửa hàng khi bài kiểm thử tải trên môi trường staging cung cấp đầy đủ số liệu p50/p95/p99, tỷ lệ 5xx, mức bão hòa pool DB, độ trễ replica, tỷ lệ hit cache, độ trễ queue và bằng chứng cô lập chéo tenant.

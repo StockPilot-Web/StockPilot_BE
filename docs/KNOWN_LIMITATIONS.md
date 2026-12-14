@@ -1,77 +1,39 @@
-# Known Limitations
+# Các Giới hạn Hiện tại (Known Limitations)
 
-This file lists confirmed current limitations only.
+Tài liệu này liệt kê các giới hạn đã được xác minh trong mã nguồn hiện tại của hệ thống.
 
-## Export Scalability
+## Khả năng Mở rộng của Xuất CSV (Export Scalability)
 
-CSV export endpoints currently read matching rows with Prisma `findMany` and build CSV responses in memory. This is acceptable for MVP-sized datasets but is not evidence of large-catalog export support.
+Các endpoint xuất CSV hiện đọc bản ghi phù hợp bằng Prisma `findMany` và dựng chuỗi CSV trong bộ nhớ. Cách này phù hợp cho quy mô cửa hàng vừa và nhỏ, chưa tối ưu cho danh mục cực lớn:
+- `products`, `inventory`, `orders`, `sales`, `returns`, `decision-report`, `alerts`, `pricing-recommendations`.
 
-Affected exports:
+## Khả năng Mở rộng của Tổng quan Decision Engine
 
-- products
-- inventory
-- orders
-- sales
-- returns
-- decision report
-- alerts
-- pricing recommendations
+`GET /decision-engine/overview` đọc snapshot mới nhất của tất cả SKU đang hoạt động trong cửa hàng rồi lọc và phân trang trong bộ nhớ; các SKU chưa có snapshot sẽ được tính trực tiếp (`LIVE`, chỉ đọc). Đã được cô lập theo `storeId` và không ghi lại DB mỗi lần gọi, nhưng chưa tối ưu cho danh mục hàng chục nghìn SKU.
 
-## Decision Engine Overview Scalability
+## Cơ chế Kích hoạt Decision Engine
 
-The Decision Engine overview reads the latest snapshot of every active SKU of a store and filters and paginates them in memory. SKUs without a usable snapshot are still evaluated in process (read-only). This is store-scoped and no longer recomputes on every request, but it is not optimized for very large catalogs.
+- Hàng đợi tính lại sau commit (`DecisionRecomputeQueue`) nằm trong bộ nhớ tiến trình theo cơ chế at-most-once: nếu tiến trình bị dừng đột ngột, các mục đang chờ sẽ được job chạy đêm đối soát bù (độ trễ tối đa khoảng 1 ngày).
+- Cờ phát hiện dữ liệu cũ (`stale`) theo dõi biến động kho, cập nhật `StockItem` và cập nhật `EngineConfig`. Trả hàng không nhập lại kho và nhập lịch sử bán dựa vào trigger sau commit và giới hạn tuổi snapshot 26 giờ.
+- Lease của job chạy đêm lưu trong bảng `system_settings` (`lease:*`, `job:decision-nightly:last-run`) bằng cú pháp `INSERT ... AS alias ON DUPLICATE KEY UPDATE` (yêu cầu MySQL `8.0.19` trở lên).
 
-## Decision Engine Triggers
+## Giả định Mô hình Decision Engine
 
-- The post-commit recompute queue is in-process and at-most-once: queued work is lost if the process stops. The nightly job reconciles all active SKUs, so staleness is bounded to about one day. Each instance has its own queue; duplicate work across instances is harmless because recomputation is idempotent and row-locked.
-- Staleness detection (`stale`) tracks stock movements, StockItem updates, and engine config updates. Non-restockable returns and historical sales imports leave no stock movement; they rely on their post-commit triggers and the 26-hour age limit.
-- Job leases and the nightly run marker are internal rows in `system_settings` (`lease:*`, `job:decision-nightly:last-run`) to avoid a schema migration. A dedicated job-lease table would be cleaner if more background jobs are added.
-- The lease upsert uses the `INSERT ... AS alias ON DUPLICATE KEY UPDATE` form, which requires MySQL 8.0.19 or later (the target is 8.4).
-- If the process is killed during a nightly run, the run is retried on the next night's window (its lease expires after 2 hours).
+- Số lượng gợi ý đặt hàng giả định không có đơn nhập hàng đang mở (do chưa mô hình hóa bảng Purchase Order).
+- Tồn kho an toàn giả định nhu cầu ngày độc lập và thời gian giao hàng cố định (`SS = z · σ · √L`).
+- Bảng `decision_snapshots` chỉ ghi thêm và tự động dọn dẹp các bản ghi quá 90 ngày.
 
-## Decision Engine Model Assumptions
+## POS, Thanh toán & Tính năng Bổ trợ
 
-- The reorder quantity assumes no open purchase orders, because purchase orders are not modelled.
-- Safety stock assumes independent daily demand and a constant lead time (`SS = z · σ · √L`).
-- Snapshots are append-only (one row per recomputation) and pruned after 90 days.
+- **PayOS VietQR:** Đã triển khai hoàn chỉnh đầu-cuối (mã hóa thông tin cấu hình từng cửa hàng, tạo link/QR thanh toán, webhook HMAC-SHA256, polling đối soát, gạch nợ trừ kho nguyên tử). Chưa hỗ trợ tên miền riêng cho từng cửa hàng (custom store domain).
+- **Ví MoMo POS (`pos-momo.service.ts`):** Đang ở giai đoạn phát triển, chủ ý ẩn khỏi giao diện Web chính thức (`PosPage.jsx` / `SettingsPage.jsx`).
+- **SMS OTP (`sms.service.ts`):** Đang ở giai đoạn phát triển (`simulation` mode); luồng Quên mật khẩu & Đăng ký hiện vận hành chính thức qua **Gmail SMTP OTP**.
+- **Đề xuất Nhập kho Tự hành (`AutonomousRestockService`):** Chủ ý chỉ triển khai giao diện duyệt trên **App Mobile** (`RestockProposalsModal.tsx`), không triển khai trên Web. Các phiếu đề xuất `AI-PO-...` hiện lưu dạng mảng JSON trong `system_settings`.
+- **Thao tác Kiểm kê kho trên Web:** Backend đã có đủ API (`POST/PUT /stock-takes/*`), nhưng giao diện Web hiện mới nối phần xem danh sách/chi tiết kiểm kê. Danh mục ngành hàng được thiết kế cố định, không mở thêm/sửa/xóa độc lập trên Web.
+- **Kiểm thử tự động trên Frontend & Mobile:** Backend đã có 77 bộ test Jest (656+ unit/API tests và 14 bộ MySQL integration tests); Frontend Web và Mobile App Expo hiện chưa có bộ unit/E2E test tự động.
 
-## Database Design v1.2 Deferred Features
+Các mã cửa hàng cũ (`Store.code`) có chứa dấu gạch dưới (`_`) vẫn được lớp tra cứu tenant hỗ trợ tương thích từ slug gạch nối chuẩn (`-`) mà không đổi dữ liệu cũ trong DB.
 
-The executable schema includes the v1.2 foundation tables, but the following workflows are intentionally not complete feature implementations:
+## Triển khai & Kiểm thử Thực tế
 
-- Notification realtime delivery and broadcast/read-receipt behavior are not implemented.
-- Full audit coverage across all business mutations is not implemented.
-- SystemSetting admin API is not implemented.
-- AI conversation history UI/API is not implemented.
-
-These foundations should not be described as production-ready feature implementations until their business workflows, authorization paths, and operational tests are added.
-
-## POS And PayOS Runtime
-
-Phase 3A/3B adds tenant hostname resolution and encrypted per-store PayOS credential configuration. Phase 4 adds a cash POS sale foundation. It does not implement:
-
-- PayOS payment-link or QR creation
-- PayOS webhook verification
-- receipt PDF generation or printer integration
-- refunds or financial corrections
-- PayOS-driven order lifecycle settlement
-- deferred-payment inventory timing for pending online payments
-- custom store domains
-
-Legacy `Store.code` rows that contain underscores are supported by runtime compatibility lookup from the canonical hyphen tenant slug. Phase 3 does not rename those existing rows. A future optional data migration should first check for slug collisions such as `abc_def` versus `abc-def` before normalizing stored values.
-
-## Production Evidence
-
-No production deployment, production traffic, backup/restore drill, or production observability evidence is included in this repository handoff.
-
-Do not label the backend production ready from repository tests alone.
-
-## CI Evidence
-
-The repository contains a GitHub Actions workflow for MySQL 8.4, Prisma validation/generation, migration deploy, lint, build, and tests.
-
-Commit `009fc9e8b7229fb7e7fafef8337b93afcea77e84` is historical `CI_VERIFIED`: GitHub Actions passed with MySQL 8.4 migration deploy and 20 suites / 135 tests.
-
-Sprint 1 backend closeout commit `194a3bef7ce7ffa1f9c8df7c2a274400e0368c0e` is `CI_VERIFIED`: `StockPilot Backend CI` run #27 completed successfully.
-
-Future commits must be checked independently before carrying this label forward. CI verification is not production deployment evidence.
+Stack Production chạy bằng Docker Compose (`mysql:8.0`, `backend`, `frontend` Nginx Alpine) qua `backend/deploy.sh` và GitHub Actions (`backend-ci.yml`, `deploy-vps.yml`). Xem chi tiết các điểm cần hoàn thiện vận hành (cổng CI chặn CD, thứ tự migrate/backup trong `deploy.sh`, CORS Production...) tại `docs/full_system_audit_report.md`.

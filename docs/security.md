@@ -1,150 +1,75 @@
-# Security
+# Bảo mật Hệ thống (Security)
 
-## Authentication
+## Xác thực (Authentication)
 
-- Access tokens are JWTs.
-- JWT payload includes user identity, role, and store context.
-- Authenticated requests check that the user is active.
-- Store-scoped requests also require a valid active store context.
+- Access token sử dụng chuẩn JWT.
+- Payload JWT chứa `userId`, `email`, `role` và `storeId`.
+- Mọi request cần xác thực đều kiểm tra lại trực tiếp trong CSDL xem tài khoản `User` (và `Store` gắn kèm) còn `isActive = true` hay không.
 
-## Refresh Tokens
+## Refresh Token & Quản lý Phiên
 
-- Refresh tokens are not stored in plaintext.
-- Persisted sessions store `refreshTokenHash`.
-- Refresh uses token rotation.
-- Reuse of a revoked refresh token is treated as a replay signal and revokes remaining active sessions for that user.
-- Password reset success revokes active refresh sessions for the user.
-- Disabling a staff user revokes active refresh sessions for that staff account.
+- Refresh token không bao giờ lưu dạng văn bản thuần (chỉ lưu mã băm SHA-256 `refreshTokenHash` trong `auth_sessions`).
+- Áp dụng cơ chế xoay vòng token nguyên tử (**Refresh Token Rotation**).
+- Nếu phát hiện dùng lại refresh token đã thu hồi (**Replay Detection**), hệ thống tự động thu hồi toàn bộ phiên đang hoạt động của người dùng đó.
+- Đổi mật khẩu, đặt lại mật khẩu hoặc khóa tài khoản nhân viên đều tự động thu hồi mọi refresh session đang mở.
 
-## Passwords
+## Mật khẩu & Khôi phục Tài khoản
 
-- Passwords are hashed before persistence.
-- Passwords must never be logged or returned.
-- Documentation and examples must not include real passwords.
-- Password reset tokens are generated with crypto-secure randomness.
-- Password reset tokens are stored hash-only in `password_reset_tokens`, expire after 30 minutes, and are single-use.
-- Forgot-password responses are generic to prevent email enumeration.
-- Production HTTP password-recovery responses must not expose raw reset tokens; non-production may expose a development reset token for test workflows.
+- Mật khẩu được băm bằng Bcrypt trước khi lưu; không bao giờ ghi log hoặc trả ra API.
+- Mã OTP đặt lại mật khẩu được sinh bằng `crypto.randomInt()` an toàn mật mã, băm SHA-256 trước khi lưu vào `password_reset_tokens`, có thời hạn ngắn và chỉ dùng 1 lần.
+- Phản hồi API quên mật khẩu dùng thông điệp chung để chống dò quét email (email enumeration); môi trường Production tuyệt đối không trả về raw reset token trong response.
 
-## RBAC
+## Phân quyền theo Vai trò (RBAC)
 
-Implemented roles:
+Hệ thống gồm 3 vai trò: `SHOP_OWNER`, `WAREHOUSE_STAFF` và `ADMIN`.
 
-- `SHOP_OWNER`
-- `WAREHOUSE_STAFF`
-- `ADMIN`
+- `ADMIN` chỉ vận hành quản trị nền tảng (`/admin/*`, `/admin/ops/*`), không thao tác dữ liệu bán hàng/kho qua các API phạm vi cửa hàng.
+- **Đơn hàng (`/orders`):** `WAREHOUSE_STAFF` được xem và hoàn tất giao hàng; chỉ `SHOP_OWNER` được tạo, xác nhận hoặc hủy đơn.
+- **Kho (`/inventory`):** Cả `SHOP_OWNER` và `WAREHOUSE_STAFF` được xem tồn/biến động và thực hiện nhập, xuất, điều chỉnh kiểm kê.
+- **POS (`/pos`):** Cả `SHOP_OWNER` và `WAREHOUSE_STAFF` được bán hàng tại quầy; riêng nhân viên kho bị khóa cứng giá bán theo danh mục DB trên máy chủ.
+- **Trả hàng (`/returns`):** Hỗ trợ kiểm soát chặt số lượng trả và trần hoàn tiền `refundableAmount`.
+- **Decision Engine & Định giá (`/decision-engine`, `/pricing`):** Cả hai vai trò xem được phân tích SKU/tổng quan (đã lọc theo allowlist); chỉ `SHOP_OWNER` được đổi cấu hình, bấm tính lại toàn cửa hàng và duyệt/sửa/từ chối đề xuất giá (D9).
+- **Cảnh báo (`/alerts`):** Nhân viên kho được xem và bấm Xác nhận (`acknowledge`, đồng thời gửi thông báo cho Chủ shop); cảnh báo `PRICE_ANOMALY` ẩn hoàn toàn khỏi `WAREHOUSE_STAFF`; chỉ `SHOP_OWNER` được đóng (`resolve`) cảnh báo.
+- **Xuất dữ liệu (`/export`):** Nhân viên kho chỉ xuất được sản phẩm/tồn kho/cảnh báo (đã loại bỏ cột Giá vốn và dòng `PRICE_ANOMALY`); các báo cáo doanh thu/đơn hàng/giá/quyết định chỉ dành cho `SHOP_OWNER`.
+- **Cấu hình thanh toán (`/store/payment-config/payos`):** Chỉ `SHOP_OWNER` được xem trạng thái và cập nhật khóa PayOS; `WAREHOUSE_STAFF` không được đọc hay cấu hình khóa.
 
-Store-scoped APIs are for store users. `ADMIN` must not operate store data through store-scoped APIs unless a dedicated admin API is implemented and documented.
+## Cô lập Đa cửa hàng (Store Isolation)
 
-Store-scoped routes use explicit role checks where business authority differs from operational execution:
+- Mọi tài nguyên thuộc cửa hàng bắt buộc kiểm tra `storeId`, nghiêm cấm truy vấn hoặc sửa đổi chỉ bằng khóa chính `id`.
+- Tên miền con `{storeCode}.stockpilot.vn` phân giải ngữ cảnh tenant và đối chiếu với `storeId` trong tài khoản đăng nhập. Các tên miền hệ thống (`www`, `api`, `admin`, `app`, `auth`, `static`) bị chặn không cho đăng ký làm mã cửa hàng.
 
-- Orders: `WAREHOUSE_STAFF` may read and fulfill; only `SHOP_OWNER` may create, confirm, or cancel.
-- Inventory: `SHOP_OWNER` and `WAREHOUSE_STAFF` may read balances/movements and perform inflow, outflow, and audit adjustment.
-- POS: `SHOP_OWNER` and `WAREHOUSE_STAFF` may create cash POS sales through the dedicated POS endpoint.
-- Returns: `WAREHOUSE_STAFF` may read returns; only `SHOP_OWNER` may create returns.
-- Decision Engine: both roles may read SKU analysis, overview, and config; only `SHOP_OWNER` may change config or trigger `POST /decision-engine/recalculate`.
-- Alerts: both roles may read and acknowledge; only `SHOP_OWNER` may resolve.
-- Pricing: recommendations (list, accept, reject, modify) and price history are `SHOP_OWNER` only (D9).
-- Exports: operational product, inventory, and alert exports are available to store operators; owner-sensitive order, sales, returns, decision report, and pricing recommendation exports are `SHOP_OWNER` only.
-- Payment provider credentials: only `SHOP_OWNER` may configure PayOS credentials. `WAREHOUSE_STAFF` may eventually create POS payments, but must not read or configure PayOS credentials.
+## Kiểm tra Đầu vào & Giới hạn Tần suất (Validation & Rate Limiting)
 
-## Store Isolation
+- Mọi HTTP input đều được kiểm tra bằng Zod schemas trước khi vào tầng Service.
+- Bật `express-rate-limit` ở Production: API chung (`300` req / 15 phút), đăng nhập/refresh/khôi phục mật khẩu & `/scanner/pair` (`10` req / phút, riêng refresh nhân hệ số cao hơn), đăng ký tài khoản & gửi Lead có limiter riêng.
 
-Every tenant-owned resource must be authorized by `storeId`.
+## Bảo vệ Đột biến Tài khoản, CORS & HTTP Hardening
 
-Security rule: do not fetch or mutate a store-owned entity by primary key alone.
+- `PATCH /auth/me` chỉ cho sửa tên/SĐT hợp lệ (chủ shop), chặn tự đổi `role`, `storeId`, `isActive`, `email`.
+- `PATCH /users/:id` chỉ cho `SHOP_OWNER` tác động lên `WAREHOUSE_STAFF` cùng cửa hàng.
+- Dùng `helmet()` bảo vệ HTTP headers, giới hạn kích thước JSON `1mb`, gắn `requestId` truy vết cho mọi request.
+- Ở Production bắt buộc khai báo `CORS_ORIGIN` tường minh (cấm `*`). *(Lưu ý từ báo cáo kiểm toán: cần gỡ thêm wildcard thử nghiệm `.vercel.app` và `localhost` trong `app.ts`).*
 
-Tenant hostnames use `{storeCode}.stockpilot.vn` and resolve through `Store.code`. Hostname resolution is context only; it does not authorize the request. Store APIs compare the resolved tenant store with the authenticated user's `storeId`. Unknown or inactive tenant hostnames fail closed. Legacy stored codes that used underscores can be reached by their canonical hyphen hostname through a compatibility lookup, but new registrations cannot create underscore codes.
+## Ẩn Trường Nhạy cảm (Sensitive Fields & OWASP API3)
 
-Production store APIs must be reached as `https://{storeCode}.stockpilot.vn/api/v1/*` with the original host preserved by the reverse proxy. Store-scoped routes fail closed in production if no tenant context is resolved.
+- `sensitiveFieldsMiddleware` lọc đệ quy hơn 30 trường nhạy cảm (`costPrice`, `costPriceSnapshot`, `profitMargin`, `minimumPrice`, `minimumMarginPct`, `maxCostMarkupPct`, `deadStockCostValue`, `pricingRecommendation`...) khỏi phản hồi JSON khi vai trò không phải `SHOP_OWNER`/`ADMIN`.
+- Kết hợp tầng allowlist `decision-view.ts`, lọc trực tiếp từ câu truy vấn Prisma (`alert.service.ts`) và lọc cột khi xuất CSV (`import-export.service.ts`).
 
-Reserved subdomains such as `www`, `api`, `admin`, `app`, `auth`, and `static` are not treated as store codes. Localhost development and tests may omit tenant hostnames. Outside production only, localhost may use `x-tenant-code` to exercise tenant resolution. Production ignores this as an authorization mechanism and must not trust arbitrary tenant headers.
+## Quản lý Bí mật & Thanh toán (Secrets & Hardening)
 
-Registration normalizes `Store.code` to lowercase and rejects store codes that cannot be used as DNS subdomains or that collide with reserved platform hostnames.
+- Không commit secret vào Git; không ghi OTP, mật khẩu, JWT hay API key vào log ứng dụng.
+- Khóa PayOS của từng cửa hàng được mã hóa bằng **AES-256-GCM** thông qua `PAYMENT_CONFIG_ENCRYPTION_KEY` (32 byte base64 hoặc 64 ký tự hex), không bao giờ trả khóa thô hoặc chuỗi mã hóa ra API.
+- Thanh toán PayOS và MoMo IPN đều kiểm tra chữ ký **HMAC-SHA256** bằng `crypto.timingSafeEqual` và đối soát chặt chẽ số tiền với đơn hàng trên server; endpoint MoMo khóa cứng về `https://payment.momo.vn` chống SSRF.
 
-Legacy `Store.code` data is not renamed by Phase 3. A future optional data migration may normalize stored legacy values after collision analysis; the runtime compatibility lookup exists to avoid breaking existing tenants before that migration.
+## Ghép nối Máy quét Mã vạch & Cô lập SSE (Cập nhật `14/12/2026`)
 
-## Request Validation
+- Chỉ có `GET /api/v1/scanner/expo-url` là endpoint công khai (chỉ trả URL mở Expo Go).
+- `POST /api/v1/scanner/pair` và toàn bộ `/api/v1/scanner/sessions*` bắt buộc đi qua `authMiddleware`, `requireStoreScope` và `requireRole('SHOP_OWNER', 'WAREHOUSE_STAFF')`.
+- `/scanner/pair` không còn cấp mới hay hoán đổi JWT; hệ thống kiểm tra bắt buộc `session.storeId === caller.storeId`, `session.userId === caller.userId` và trạng thái `isActive` của cả user lẫn cửa hàng trước khi xác nhận ghép nối (chặn triệt để leo thang đặc quyền `WAREHOUSE_STAFF` → `SHOP_OWNER`).
+- Mã ghép nối 6 ký tự được sinh bằng `crypto.randomInt()` và endpoint `/scanner/pair` được bảo vệ bởi `authLimiter` ở Production.
 
-HTTP inputs use Zod schemas in module schema files. Keep validation close to the route/controller boundary and reject invalid inputs before service writes.
+## Bảo mật Hỗ trợ Kỹ thuật & Vận hành Nền tảng
 
-## Rate Limiting
-
-`express-rate-limit` is enabled outside the test environment:
-
-- General `/api/` requests: 300 requests per 15 minutes
-- Auth login, refresh, forgot-password, and reset-password: 10 requests per minute
-
-## Account Mutation Controls
-
-- `PATCH /auth/me` allows only current-user profile fields that exist in the current `User` schema. It does not allow role, store, active status, email, password hash, token, or admin/system field changes.
-- `PATCH /users/:id` is limited to `SHOP_OWNER` callers and same-store `WAREHOUSE_STAFF` targets. Owner/admin targets, cross-store targets, role changes, store changes, email changes, and password changes are rejected or unsupported by schema.
-
-## CORS
-
-Production requires an explicit `CORS_ORIGIN`. Wildcard production CORS is not acceptable.
-
-## HTTP Hardening
-
-The app uses `helmet` for common security headers.
-JSON and URL-encoded body size is limited to `1mb`.
-Request IDs are assigned for traceability.
-
-## Sensitive Fields
-
-The sensitive fields middleware masks cost and margin fields for `WAREHOUSE_STAFF` responses where applicable.
-
-Decision Engine and Assistant responses do not rely on that masking alone (D9 / OWASP API3):
-
-- `decision-view.ts` builds the staff view of SKU analysis, overview summary, and engine config from an allowlist; TypeScript fails the build if a new field is not explicitly projected.
-- Fields that allow back-solving cost (price floor, minimum margin, markdown policy, capital values, pricing factors) are excluded, not only `costPrice`.
-- The alert list does not even select `costPrice` for staff.
-- The template assistant receives the viewer role and builds staff answers without cost, margin, revenue, capital, or pricing content; the previous regex redaction remains only as a second layer.
-- Pricing recommendation notifications are generated for owners only, and pricing rows created earlier for non-owners are hidden.
-- The middleware key list also includes `minimumPrice`, `minimumMarginPct`, `maxMarkdownPct`, `maxMarkupPct`, `expectedMarginPct`, `deadStockCostValue`, `totalDeadStockCostValue`, `costValue`, `lossPerUnit`, `curMargin`, `totalEstimateCost`, `totalTiedCapital`, `pricingEvaluation`, and `pricingRecommendation`.
-
-CSV exports do not pass through JSON response masking. Export routes therefore enforce role-specific access, and product/inventory CSV generation omits cost price for `WAREHOUSE_STAFF`.
-
-## Secrets
-
-Secrets must never be committed.
-
-OTP codes must never be written to application logs or terminal fallbacks. When an email/SMS provider is unavailable, the delivery result is reported as simulated and unsent.
-
-Do not log:
-
-- passwords
-- JWTs
-- refresh tokens
-- database credentials
-- API keys
-- unnecessary customer PII
-
-Per-store payment credentials are stored in `store_payment_configs` and encrypted with AES-256-GCM using `PAYMENT_CONFIG_ENCRYPTION_KEY`. The key must be a 32-byte base64 value or 64-character hex value in production. Payment config APIs never return raw API keys, checksum keys, or encrypted credential blobs.
-
-POS cash payment records do not store provider credentials. Payment metadata must not include raw provider secrets, tokens, or customer payment credentials.
-
-MoMo payment hardening:
-
-- MoMo IPN settlement requires a valid HMAC-SHA256 signature and an amount equal to the server-side payment amount. Browser callbacks never settle an order directly.
-- MoMo create/query endpoints are fixed to `https://payment.momo.vn`; client-supplied URLs are ignored and private-network SSRF targets are not accepted.
-- MoMo secrets in the legacy runtime configuration file are encrypted with `PAYMENT_CONFIG_ENCRYPTION_KEY`. Plaintext legacy entries are rejected and must be re-entered after rotating any previously exposed credential.
-- MoMo payment schemas do not accept client-controlled item prices; totals are calculated from the server catalog.
-
-## AI Data Minimization
-
-Assistant context must contain only authorized data needed to explain deterministic output.
-Do not send secrets, credentials, raw tokens, or unnecessary customer PII to external AI providers.
-
-AI is explanation-only and must not mutate business state.
-
-## Audit Logging Principles
-
-`AuditLog` is an append-only foundation table. High-value mutation coverage exists for core operational workflows, including transaction-bound category changes, stock-take completion/cancelation, and payment-configuration changes. Exhaustive audit coverage across every mutation remains deferred.
-
-When adding audit events:
-
-- avoid secrets and tokens
-- avoid unnecessary PII
-- prefer compact before/after metadata
-- preserve store/user context when available
+- Vé hỗ trợ (`/api/v1/support/*`) được cô lập theo `createdById` để Chủ shop và từng Nhân viên không xem lẫn hội thoại hay tệp đính kèm của nhau; ảnh đính kèm phục vụ qua endpoint có kiểm tra quyền thay vì URL công khai.
+- Phân hệ `ADMIN` (`/api/v1/admin/ops/*`) hỗ trợ 2FA TOTP, mở khóa đăng nhập, chặn IP/thiết bị (`ipBlockMiddleware`), kiểm soát tên miền email đăng ký, xóa cửa hàng rác có khóa `FOR UPDATE` và khôi phục cấu hình có kiểm toán.
+- Dữ liệu đưa cho AI Assistant được lọc tối giản theo vai trò, không gửi mật khẩu, token hay PII khách hàng sang nhà cung cấp LLM.

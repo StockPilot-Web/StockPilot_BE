@@ -1,15 +1,14 @@
-# StockPilot Backend API Contracts
+# Đặc tả Hợp đồng API Backend StockPilot
 
-System version: `v1.0.0` backend handoff candidate
-Base URL: `/api/v1`
-Business timezone: `Asia/Ho_Chi_Minh`
+- **Phiên bản hệ thống:** `v1.0.0` (Cập nhật `14/12/2026`)
+- **Base URL:** `/api/v1`
+- **Múi giờ nghiệp vụ:** `Asia/Ho_Chi_Minh` (`+07:00`)
 
-Authentication uses `Authorization: Bearer <accessToken>` unless an endpoint is marked public. Store-scoped endpoints derive store access from authenticated user context and RBAC middleware.
+Mọi endpoint đều yêu cầu header `Authorization: Bearer <accessToken>` trừ các endpoint được đánh dấu **Công khai (Public)**. Các API phạm vi cửa hàng tự động suy xuất quyền truy cập cửa hàng từ ngữ cảnh JWT đã xác thực và middleware RBAC.
 
-## Common Response Envelope
+## Cấu trúc Phản hồi Chuẩn (Response Envelope)
 
-Success responses generally use:
-
+**Thành công:**
 ```json
 {
   "success": true,
@@ -17,226 +16,71 @@ Success responses generally use:
 }
 ```
 
-Error responses use:
-
+**Thất bại:**
 ```json
 {
   "success": false,
   "error": {
     "code": "VALIDATION_ERROR",
-    "message": "Human-readable message",
+    "message": "Thông báo lỗi dễ hiểu cho người dùng",
     "details": {},
     "requestId": "request-id"
   }
 }
 ```
 
-Common error codes include `VALIDATION_ERROR`, `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `CONFLICT`, `RATE_LIMIT_EXCEEDED`, and domain-specific business errors.
+Các mã lỗi phổ biến: `VALIDATION_ERROR`, `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `CONFLICT`, `RATE_LIMIT_EXCEEDED`, `IP_BLOCKED`, `DEVICE_BLOCKED` và các mã lỗi nghiệp vụ chuyên biệt.
 
-## Idempotency
+## Chống Trùng lặp Giao dịch (`Idempotency-Key`)
 
-Supported mutation endpoints accept `Idempotency-Key`.
+Các endpoint ghi trọng yếu hỗ trợ header `Idempotency-Key`:
+- Cùng key + cùng payload → trả lại đúng kết quả đã hoàn tất trước đó, không ghi trùng.
+- Cùng key + khác payload → trả về `409 Conflict`.
 
-- Same key + same request can replay the original completed response.
-- Same key + different request returns a conflict.
-- Expired in-progress records are recovered from durable business effects where supported.
+## Danh mục Endpoints Chính
 
-## Endpoints
+| Phương thức | Đường dẫn | Xác thực | Vai trò được phép | Phạm vi Store | Mô tả & Ghi chú | Idempotency |
+|---|---|---|---|---|---|---|
+| `GET` | `/health`, `/health/live`, `/health/ready` | Public | Mọi người | Không | Kiểm tra tiến trình sống & kết nối MySQL (`SELECT 1`) | Không |
+| `POST` | `/public/leads` | Public | Mọi người | Không | Gửi yêu cầu tư vấn từ Landing Page (gộp trùng theo SĐT) | Không |
+| `GET` | `/public/stats`, `/public/pricing`, `/public/platform-status` | Public | Mọi người | Không | Thống kê nền tảng, bảng giá và trạng thái bảo trì | Không |
+| `POST` | `/auth/send-register-otp` | Public | Mọi người | Không | Gửi mã OTP 6 số về Email đăng ký (kiểm tra Turnstile & allowlist/blocklist domain) | Không |
+| `POST` | `/auth/register` | Public | Mọi người | Không | Tạo đồng thời Store + Kho mặc định + `SHOP_OWNER` + Session | Không |
+| `POST` | `/auth/login` | Public | Mọi người | Không | Đăng nhập (có `LoginGuard` chống dò mật khẩu & 2FA cho Admin) | Không |
+| `POST` | `/auth/refresh` | Public | Mọi người | Không | Xoay vòng refresh token (có phát hiện dùng lại token) | Không |
+| `POST` | `/auth/forgot-password`, `/verify-otp`, `/reset-password` | Public | Mọi người | Không | Khôi phục mật khẩu qua OTP gửi về Gmail đăng ký của tài khoản | Không |
+| `POST` | `/auth/logout` | Bearer | Đã đăng nhập | Phiên user | Thu hồi refresh session | Không |
+| `GET/PATCH` | `/auth/me`, `PATCH /auth/me/store`, `POST /auth/change-password` | Bearer | Đã đăng nhập / `SHOP_OWNER` | Phiên user | Xem/cập nhật hồ sơ cá nhân, thông tin cửa hàng, đổi mật khẩu | Không |
+| `GET/POST/PATCH/DELETE` | `/users`, `/users/:id` | Bearer | `SHOP_OWNER` | Có | Quản lý danh sách, tạo, khóa/mở và xóa tài khoản `WAREHOUSE_STAFF` | Không |
+| `GET/POST/PUT/DELETE` | `/categories`, `/categories/:id` | Bearer | Store user / `SHOP_OWNER` sửa-xóa | Có | Quản lý danh mục sản phẩm | Không |
+| `GET/POST/PUT/DELETE` | `/products`, `/products/:id` | Bearer | Store user / `SHOP_OWNER` tạo-xóa | Có | Quản lý sản phẩm & SKU (`WAREHOUSE_STAFF` bị chặn sửa các trường giá) | Không |
+| `GET/POST` | `/inventory/balances`, `/movements`, `/inflow`, `/outflow`, `/audit` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Có | Sổ cái tồn kho nguyên tử (khóa `FOR UPDATE`) | Có (`POST`) |
+| `GET/POST/PUT` | `/stock-takes`, `/:id/start`, `/:id/counts`, `/:id/complete`, `/:id/cancel` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Có | Quy trình kiểm kê thực tế và chốt phiếu điều chỉnh | Có (ghi) |
+| `POST` | `/pos/sales` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Có | Bán hàng POS tiền mặt (khóa giá theo DB nếu là nhân viên) | Có |
+| `POST/GET` | `/pos/payos/create-link`, `/pos/payos/status/:orderCode`, `/pos/payos/webhook` | Bearer / Webhook | Store user / PayOS HMAC | Có | Tạo mã VietQR PayOS, polling đối soát và nhận webhook gạch nợ | Có |
+| `POST/GET` | `/pos/momo/*` | Bearer / IPN | Store user / MoMo IPN | Có | Endpoint ví MoMo (đang ẩn trên Web UI) | Có |
+| `GET/POST` | `/orders`, `/orders/:id`, `/:id/confirm`, `/:id/fulfill`, `/:id/cancel` | Bearer | Store user / `SHOP_OWNER` tạo-confirm | Có | Quản lý vòng đời đơn hàng chuẩn | Có |
+| `GET/POST` | `/returns` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Có | Liệt kê và tạo phiếu trả hàng hoàn tiền (có trần `refundableAmount`) | Có |
+| `GET` | `/analytics/dashboard` | Bearer | `SHOP_OWNER` | Có | Báo cáo doanh thu thuần, lợi nhuận gộp, COGS và xu hướng | Không |
+| `GET` | `/tax-support/revenue-threshold`, `/revenue-book/preview`, `/revenue-book` | Bearer | `SHOP_OWNER` | Có | Theo dõi ngưỡng thuế HKD và tải sổ doanh thu S1a-HKD (CSV) | Không |
+| `POST` | `/import/preview`, `/import/commit` | Bearer | `SHOP_OWNER` | Có | Nhập danh mục & tồn kho từ Excel/CSV theo 2 pha | Có (`commit`) |
+| `GET/POST` | `/historical-sales`, `/historical-sales/preview`, `/commit` *(alias `/import/historical-sales`)* | Bearer | `SHOP_OWNER` | Có | Nhập dữ liệu bán hàng lịch sử từ Excel (khử trùng `sourceRowHash`) | Có (`commit`) |
+| `GET` | `/export/*` (`products`, `inventory`, `orders`, `sales`, `returns`, `decision-report`, `alerts`, `recommendations`) | Bearer | Theo vai trò | Có | Xuất CSV (`WAREHOUSE_STAFF` chỉ xuất 3 loại vận hành, ẩn giá vốn & `PRICE_ANOMALY`) | Không |
+| `GET` | `/store-data/export` | Bearer | `SHOP_OWNER` | Có | Xuất sao lưu toàn bộ dữ liệu cửa hàng | Không |
+| `GET/POST/PUT` | `/decision-engine/sku/:stockItemId`, `/overview`, `/recalculate`, `/config` | Bearer | Store user / `SHOP_OWNER` ghi | Có | Phân tích rủi ro SKU, tổng quan, cấu hình & chạy tính lại | Không |
+| `GET/POST` | `/alerts`, `/alerts/stats`, `/:id/acknowledge`, `/:id/resolve` | Bearer | Store user / `SHOP_OWNER` đóng | Có | Cảnh báo kho & giá (`PRICE_ANOMALY` ẩn hoàn toàn với Staff) | Không |
+| `GET/POST/PATCH` | `/pricing` *(alias `/recommendations`)*, `/history`, `/:id/accept|reject|modify` | Bearer | `SHOP_OWNER` | Có | Đề xuất giá bán AI và lịch sử đổi giá | Không |
+| `GET/POST/DELETE` | `/assistant/overview`, `/sku/:id`, `/suggestions`, `/chat`, `/history`, `/conversations/:id`, `/transcribe` | Bearer | `SHOP_OWNER` | Có | Trợ lý Pilot AI giải thích dữ liệu, hỏi đáp, lưu lịch sử & chuyển giọng nói | Không |
+| `GET/POST` | `/notifications`, `/:id/read`, `/read-all`, `/push-token`, `/test-push`, `/settings`, `/restock-proposals*` | Bearer | Store user / `SHOP_OWNER` | Có | Hộp thư thông báo, đăng ký Expo Push & duyệt đề xuất nhập kho AI | Không |
+| `GET/PUT/POST` | `/store/payment-config/payos` *(alias `/store-payment-config/payos`)* | Bearer | `SHOP_OWNER` | Có | Cấu hình, kiểm tra kết nối, bật/tắt khóa PayOS mã hóa AES-256-GCM | Không |
+| `GET/POST` | `/upload/image`, `/upload/files/:filename` | Bearer / Public read | Đã đăng nhập | Không | Upload ảnh (Cloudinary hoặc fallback local disk) | Không |
+| `GET/POST/DELETE` | `/scanner/expo-url` (Public), `/scanner/pair`, `/scanner/sessions*` | Bearer (trừ `/expo-url`) | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Có | Ghép nối & truyền mã vạch SSE theo đúng `userId` sở hữu (đã vá `SEC-01`) | Không |
+| `GET/POST` | `/support/tickets*`, `/support/unread-count`, `/support/attachments/:attachmentId` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Có | Hệ thống vé hỗ trợ cô lập riêng theo `createdById` | Không |
+| `GET/POST/PATCH` | `/admin/*` & `/admin/support/*` & `/audit-logs` | Bearer | `ADMIN` | Không | Quản trị người dùng, cửa hàng, leads, AI usage, audit logs, vé hỗ trợ, cấu hình | Không |
+| `GET/POST/PUT/DELETE` | `/admin/ops/*` | Bearer | `ADMIN` | Không | Quản lý Jobs, mở khóa đăng nhập, chặn IP/Thiết bị, Payment Health, Support SLA, Purge Store, 2FA, Broadcast | Không |
 
-| Method | Path | Auth | Role | Store scope | Request shape | Response shape | Idempotency |
-|---|---|---|---|---|---|---|---|
-| GET | `/health` | Public | Any | No | none | health status | No |
-| GET | `/health/live` | Public | Any | No | none | liveness status | No |
-| GET | `/health/ready` | Public | Any | No | none | readiness + DB status | No |
-| POST | `/auth/register` | Public | Any | No | `{ fullName, email, password, storeName, storeCode, phone?, address? }` | user/store/session tokens | No |
-| POST | `/auth/login` | Public | Any | No | `{ email, password }` | user/session tokens | No |
-| POST | `/auth/refresh` | Public | Any | No | `{ refreshToken }` | rotated session tokens | No |
-| POST | `/auth/forgot-password` | Public | Any | No | `{ email }` | generic accepted response; non-production may include dev reset token | No |
-| POST | `/auth/reset-password` | Public | Any | No | `{ token, newPassword }` | reset status and refresh-session revocation | No |
-| POST | `/auth/logout` | Bearer | Authenticated | User session | `{ refreshToken? }` | logout status | No |
-| GET | `/auth/me` | Bearer | Authenticated | User session | none | current user | No |
-| PATCH | `/auth/me` | Bearer | Authenticated | User session | `{ fullName }` | updated current user profile | No |
-| POST | `/users` | Bearer | `SHOP_OWNER` | Yes | `{ fullName, email, password }` | created staff user | No |
-| GET | `/users` | Bearer | `SHOP_OWNER` | Yes | query pagination if supported | users list | No |
-| PATCH | `/users/:id` | Bearer | `SHOP_OWNER` | Yes | `{ fullName?, isActive? }` | updated same-store warehouse staff user | No |
-| GET | `/categories` | Bearer | Store user | Yes | query pagination if supported | category list | No |
-| GET | `/categories/:id` | Bearer | Store user | Yes | path `id` | category detail | No |
-| POST | `/categories` | Bearer | `SHOP_OWNER` | Yes | `{ name, code, description? }` | created category | No |
-| PUT | `/categories/:id` | Bearer | `SHOP_OWNER` | Yes | `{ name?, description?, isActive? }` | updated category | No |
-| DELETE | `/categories/:id` | Bearer | `SHOP_OWNER` | Yes | path `id` | delete status | No |
-| GET | `/products` | Bearer | Store user | Yes | query filters/pagination if supported | product list | No |
-| GET | `/products/:id` | Bearer | Store user | Yes | path `id` | product detail | No |
-| POST | `/products` | Bearer | `SHOP_OWNER` | Yes | `{ categoryId?, name, code, description?, items[] }` | created product with stock items | No |
-| PUT | `/products/:id` | Bearer | `SHOP_OWNER` | Yes | `{ categoryId?, name?, description?, isActive? }` | updated product | No |
-| GET | `/inventory/balances` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | query filters/pagination if supported | balances | No |
-| GET | `/inventory/movements` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | query filters/pagination if supported | stock movements | No |
-| POST | `/inventory/inflow` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | `{ warehouseId?, items: [{ stockItemId, quantity }], referenceId?, note? }` | ledger mutation result | Yes |
-| POST | `/inventory/outflow` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | `{ warehouseId?, items: [{ stockItemId, quantity }], referenceId?, note? }` | ledger mutation result | Yes |
-| POST | `/inventory/audit` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | `{ warehouseId?, items: [{ stockItemId, countedQuantity }], referenceId?, note? }` | audit adjustment result | Yes |
-| POST | `/stock-takes` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | `{ warehouseId, note? }` | created DRAFT stock take | Yes |
-| GET | `/stock-takes` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | `{ status?, warehouseId?, page?, limit? }` | stock take page | No |
-| GET | `/stock-takes/:id` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | path `id` | stock take detail with items | No |
-| POST | `/stock-takes/:id/start` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | path `id` | IN_PROGRESS stock take with snapshotted items | Yes |
-| PUT | `/stock-takes/:id/counts` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | `{ items: [{ stockItemId, countedQuantity, note? }] }` | updated stock take detail | Yes |
-| POST | `/stock-takes/:id/complete` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | path `id` | COMPLETED stock take with adjustment movement links | Yes |
-| POST | `/stock-takes/:id/cancel` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | path `id` | CANCELED stock take | Yes |
-| POST | `/pos/sales` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | `{ warehouseId?, customerName?, customerPhone?, discountAmount?, taxAmount?, note?, paymentMethod: "CASH", items: [{ stockItemId, quantity }] }` | fulfilled order, paid cash payment, receipt-ready data | Yes |
-| GET | `/notifications` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | `{ isRead?, page?, limit? }` | current user's notification page | No |
-| POST | `/notifications/:id/read` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | path `id` | notification marked read | No |
-| POST | `/notifications/read-all` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | none | current user's unread count marked read | No |
-| GET | `/store/payment-config/payos` | Bearer | `SHOP_OWNER` | Yes | none | `{ provider, configured, active, clientIdMasked?, configuredAt?, updatedAt? }` | No |
-| PUT | `/store/payment-config/payos` | Bearer | `SHOP_OWNER` | Yes | `{ clientId, apiKey, checksumKey, isActive? }` | safe config status; no raw or encrypted secrets | No |
-| POST | `/store/payment-config/payos/deactivate` | Bearer | `SHOP_OWNER` | Yes | none | safe config status | No |
-| GET | `/orders` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | query filters/pagination if supported | order list | No |
-| GET | `/orders/:id` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | path `id` | order detail | No |
-| POST | `/orders` | Bearer | `SHOP_OWNER` | Yes | `{ customerName?, customerPhone?, customerAddress?, discountAmount?, taxAmount?, note?, items[] }` | created order | Yes |
-| POST | `/orders/:id/confirm` | Bearer | `SHOP_OWNER` | Yes | path `id` | confirmed order and inventory result | Yes |
-| POST | `/orders/:id/fulfill` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | path `id` | fulfilled order | No |
-| POST | `/orders/:id/cancel` | Bearer | `SHOP_OWNER` | Yes | `{ cancelReason }` | canceled order and restock result | Yes |
-| GET | `/returns` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | query filters/pagination if supported | return list | No |
-| POST | `/returns` | Bearer | `SHOP_OWNER` | Yes | `{ orderId, reason, items: [{ orderItemId, quantity, isRestockable?, note? }] }` | created return | Yes |
-| GET | `/analytics/dashboard` | Bearer | `SHOP_OWNER` | Yes | query timeframe if supported | dashboard data | No |
-| POST | `/import/preview` | Bearer | `SHOP_OWNER` | Yes | `{ mode?, warehouseId?, items[] }` | preview job and row validation | No |
-| POST | `/import/commit` | Bearer | `SHOP_OWNER` | Yes | `{ jobId }` | import commit result | Yes |
-| GET | `/export/products` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | query filters if supported | CSV response; omits cost price for warehouse staff | No |
-| GET | `/export/inventory` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | query filters if supported | CSV response; omits cost price for warehouse staff | No |
-| GET | `/export/orders` | Bearer | `SHOP_OWNER` | Yes | query filters if supported | CSV response | No |
-| GET | `/export/sales` | Bearer | `SHOP_OWNER` | Yes | query filters if supported | CSV response | No |
-| GET | `/export/returns` | Bearer | `SHOP_OWNER` | Yes | query filters if supported | CSV response | No |
-| GET | `/export/decision-report` | Bearer | `SHOP_OWNER` | Yes | query filters if supported | CSV response | No |
-| GET | `/export/alerts` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | query filters if supported | CSV response | No |
-| GET | `/export/recommendations` | Bearer | `SHOP_OWNER` | Yes | query filters if supported | CSV response | No |
-| POST | `/historical-sales/preview` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | `{ rows: [{ externalOrderId?, sku, quantity, unitPrice, costPrice?, unitCost?, soldAt, source? }] }` | preview job and validation | No |
-| POST | `/historical-sales/commit` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | `{ jobId }` | commit result | Yes |
-| GET | `/historical-sales` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | `{ sku?, stockItemId?, source?, from?, to?, page?, limit? }` | historical sales page | No |
-| POST | `/import/historical-sales/preview` | Bearer | Compatibility alias | Yes | same as `/historical-sales/preview` | same response | No |
-| POST | `/import/historical-sales/commit` | Bearer | Compatibility alias | Yes | same as `/historical-sales/commit` | same response | Yes |
-| GET | `/import/historical-sales` | Bearer | Compatibility alias | Yes | same as `/historical-sales` | same response | No |
-| GET | `/decision-engine/sku/:stockItemId` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | path `stockItemId` | latest persisted SKU analysis + `stale`, `snapshotAt`, `source`; role-projected (see Decision Engine Read Model) | No |
-| GET | `/decision-engine/overview` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | `{ riskFilter?, page?, limit? }` | paged overview from latest snapshots; items carry `stale`, `snapshotAt`, `source`; staff summary omits `totalDeadStockCostValue` | No |
-| POST | `/decision-engine/recalculate` | Bearer | `SHOP_OWNER` | Yes | optional `{ afterId?, limit? }` (empty body = first page) | `{ storeId, summariesUpdatedDays, totalSkus, successCount, failureCount, processed, failedStockItemIds, remaining, nextCursor, completedAt }`; `409 DECISION_RECALCULATION_IN_PROGRESS` while one runs for the store | No |
-| GET | `/decision-engine/config` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | none | engine config; staff view omits `minimumMarginPct`, `maxMarkdownPct`, `maxMarkupPct` | No |
-| PUT | `/decision-engine/config` | Bearer | `SHOP_OWNER` | Yes | partial engine config fields | updated config; `400` unless `lowRiskThreshold < highRiskThreshold < criticalRiskThreshold` and `slowMovingDays < deadStockDays` after merging | No |
-| GET | `/decision-engine/policy/:stockItemId?` | Bearer | Compatibility alias | Yes | optional path `stockItemId` | same config/policy behavior | No |
-| PUT | `/decision-engine/policy/:stockItemId?` | Bearer | Compatibility alias | Yes | same as config update | same response | No |
-| GET | `/alerts` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | `{ status?, type?, severity?, stockItemId?, page?, limit? }` | alert page; `PRICE_ANOMALY` is owner-only | No |
-| POST | `/alerts/:id/acknowledge` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | path `id`, optional `{ note? }` (max 500) | acknowledged alert; staff acknowledgement notifies store owners; `409 ALERT_ALREADY_RESOLVED` | No |
-| POST | `/alerts/:id/resolve` | Bearer | `SHOP_OWNER` | Yes | path `id` | resolved alert (idempotent) | No |
-| GET | `/pricing` | Bearer | `SHOP_OWNER` | Yes | `{ status?, stockItemId?, page?, limit? }` | recommendation page | No |
-| GET | `/pricing/history` | Bearer | `SHOP_OWNER` | Yes | none | last 50 price changes | No |
-| POST | `/pricing/:id/accept` | Bearer | `SHOP_OWNER` | Yes | `{ applyToStockItem? }` | accepted recommendation; `409` `STALE_PRICING_RECOMMENDATION`, `STALE_PRICING_RECOMMENDATION_COST_CHANGED`, `PRICING_RECOMMENDATION_BELOW_FLOOR`, `PRICING_RECOMMENDATION_EXPIRED` | No |
-| POST | `/pricing/:id/reject` | Bearer | `SHOP_OWNER` | Yes | path `id` | rejected recommendation | No |
-| POST | `/pricing/:id/modify` | Bearer | `SHOP_OWNER` | Yes | `{ customPrice, applyToStockItem? }` | modified recommendation | No |
-| GET | `/recommendations` | Bearer | Compatibility alias | Yes | same as `/pricing` | same response | No |
-| POST | `/recommendations/:id/accept` | Bearer | Compatibility alias | Yes | same as `/pricing/:id/accept` | same response | No |
-| POST | `/recommendations/:id/reject` | Bearer | Compatibility alias | Yes | same as `/pricing/:id/reject` | same response | No |
-| POST | `/recommendations/:id/modify` | Bearer | Compatibility alias | Yes | same as `/pricing/:id/modify` | same response | No |
-| GET | `/assistant/sku/:stockItemId` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | `{ question? }` | explanation of authorized SKU analysis | No |
-| GET | `/assistant/overview` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | `{ timeframeDays? }` | store summary explanation | No |
-| POST | `/assistant/chat` | Bearer | `SHOP_OWNER`, `WAREHOUSE_STAFF` | Yes | `{ question? (max 1000), stockItemId? }` | template answer; staff never receive cost, margin, revenue, capital, or pricing recommendations | No |
+## Quy tắc Bảo vệ Hợp đồng API
 
-The voice transcription endpoint accepts an optional `language` form field (`vi` or `en`). The assistant preserves the detected/requested language for model instructions and browser speech output; authorization and financial-field masking remain server-side.
-
-## Decision Engine Read Model
-
-`GET /decision-engine/sku/:stockItemId` and `GET /decision-engine/overview` are read-only. They return the latest `DecisionSnapshot`; when a SKU has no usable snapshot the analysis is computed in memory without writing (`source: "LIVE"`).
-
-Additive response fields (existing fields are unchanged):
-
-| Field | Meaning |
-|---|---|
-| `stale` | `true` when the snapshot predates the SKU's latest stock movement, price/cost/threshold update, or engine config update, is older than 26 hours, was produced by another engine version, or does not exist |
-| `snapshotAt` | when the persisted analysis was calculated (`null` for `LIVE`) |
-| `source` | `SNAPSHOT` or `LIVE` |
-| `dataStatus` | `OK`, or `INSUFFICIENT_DATA` when the SKU has fewer than `minimumHistoryDays` of exposure: statistical ROP/SS, days of cover, anomaly detection, and demand-based price changes are suppressed |
-| `historyDays` | exposure-based history depth used by the estimates (capped at 90) |
-| `coverage.reorderQuantity` | suggested order quantity when available stock is at or below the reorder point, else `0` |
-| `risk.daysWithoutSale` | days since the last sale, or since first stock-in when the SKU never sold |
-| `engineVersion` | `DECISION_ENGINE_V2.3` |
-
-Role projection (D9): `WAREHOUSE_STAFF` receive an allowlisted view: no `costPrice`, `minimumPrice`, `expectedMarginPct`, `deadStockCostValue`, `pricingEvaluation`, or margin/markdown config; `pricing` contains only `sellingPrice` and `factors` is `[]`.
-
-Recalculation happens on write paths only: after order confirm/fulfil/cancel, POS sales, inventory movements, returns, stock-take completion, product price/cost/active changes, product import, historical sales import, pricing decisions (post-commit, coalesced), in the nightly job, and through `POST /decision-engine/recalculate`.
-
-## Contract Rules
-
-- Do not add endpoints only to mirror database tables.
-- Do not break existing request/response contracts without an explicit API task.
-- Keep compatibility aliases documented while they remain mounted in `src/app.ts`.
-- Update this file whenever an endpoint, request shape, response shape, auth rule, role rule, or idempotency rule changes.
-
-## Tenant Hostnames
-
-Store tenant hostnames use `{storeCode}.stockpilot.vn`, where new `Store.code` values are canonical DNS-safe slugs. Hostname resolution identifies the requested tenant but is not authorization. Store-scoped APIs still require an authenticated user whose JWT/database user context belongs to the same `storeId`. Existing legacy underscore store codes remain supported by resolving the canonical hyphen hostname to the legacy stored code; the database value is not renamed by this compatibility layer.
-
-Production store API traffic is expected to preserve the store hostname all the way to the backend:
-
-```text
-https://{storeCode}.stockpilot.vn/api/v1/*
-```
-
-The reverse proxy may serve the frontend from `/` and forward `/api/*` to the Node backend on the same hostname. A centralized API hostname such as `api.stockpilot.vn` is reserved and is not treated as a store tenant.
-
-In production, store-scoped APIs require a resolved tenant hostname and fail closed without one.
-
-For local development and automated tests, localhost may omit a tenant hostname. Non-production localhost requests may also send `x-tenant-code` to exercise tenant resolution. Production must not trust arbitrary client tenant headers.
-
-## Store Payment Configuration
-
-`/store/payment-config/payos` is a Phase 3B configuration foundation for PayOS credentials. It does not create payment records, call PayOS, generate payment links, handle webhooks, create receipts, or change order/inventory lifecycle.
-
-`GET` returns only configuration status and a masked `clientId`. `PUT` stores encrypted credentials and returns the same safe status shape. Raw `apiKey`, raw `checksumKey`, and encrypted credential blobs are never returned.
-
-## POS Cash Sales
-
-`POST /pos/sales` is a dedicated in-store cash sale endpoint for `SHOP_OWNER` and `WAREHOUSE_STAFF`.
-
-- It does not reuse or weaken generic `POST /orders` permissions.
-- It creates a `DRAFT` `Order`, records a `PAID` cash `Payment`, confirms the order, deducts inventory, then fulfills the order in one transaction.
-- It deducts inventory once during POS sale creation through the stock ledger.
-- It creates a separate `Payment` row with `provider = CASH`, `method = CASH`, and `status = PAID`.
-- It returns receipt-ready structured data but does not generate PDF receipts or interact with printers.
-- It supports `Idempotency-Key`; completed identical replays return the stored idempotent response and do not rerun the sale.
-- PayOS payment-link creation and webhook settlement are not implemented by this cash endpoint.
-
-## Account Management
-
-- `POST /auth/register` treats `storeCode` as the canonical tenant slug for `{storeCode}.stockpilot.vn`. It is normalized to lowercase, must be DNS-safe (`a-z`, `0-9`, `-`, no leading/trailing hyphen), and cannot use reserved platform hostnames such as `api`, `admin`, `www`, `app`, `auth`, or `static`.
-- `PATCH /auth/me` updates only current-user profile fields present in the executable `User` model. The current implementation allows `fullName`; it rejects attempts to mutate `id`, `storeId`, `role`, `isActive`, password hashes, tokens, or unknown fields.
-- Password recovery stores only a SHA-256 hash of the reset token in `password_reset_tokens`. Tokens expire after 30 minutes, are single-use, and successful reset revokes active refresh sessions for the user. Forgot-password responses are generic to avoid email enumeration; production HTTP responses do not expose raw reset tokens.
-- `PATCH /users/:id` is owner-only and targets only same-store `WAREHOUSE_STAFF` accounts. It does not update owner/admin accounts, roles, store assignment, email, password, or token fields. Setting `isActive=false` disables the staff user and revokes active refresh sessions.
-- Product archive is represented by `Product.isActive=false` through `PUT /products/:id`. Catalog listing defaults to active products unless `isActive=false` is explicitly requested. Archived products remain readable by direct detail/history references but cannot be used for new order creation through active stock item lookup.
-
-## StockTake Workflow
-
-StockTake lifecycle is `DRAFT -> IN_PROGRESS -> COMPLETED`, with `DRAFT -> CANCELED` and `IN_PROGRESS -> CANCELED`. `COMPLETED` and `CANCELED` are terminal.
-
-- `POST /stock-takes` creates only the StockTake header. It does not snapshot or mutate inventory.
-- `POST /stock-takes/:id/start` snapshots current `InventoryBalance` rows for the selected warehouse into `StockTakeItem` rows. Initial `countedQuantity` equals `expectedQuantity`, so initial `varianceQuantity` is `0`.
-- `PUT /stock-takes/:id/counts` updates counted quantities only while the StockTake is `IN_PROGRESS`. The server derives `varianceQuantity = countedQuantity - expectedQuantity`.
-- `POST /stock-takes/:id/complete` atomically applies final physical counts to inventory. Non-zero balance adjustments create `AUDIT_ADJUSTMENT` `StockMovement` rows with `referenceType = STOCK_TAKE`, and each movement is linked from `StockTakeItem.adjustmentMovementId`.
-- Completion rejects counts that would violate inventory invariants such as `reservedQuantity <= quantity`.
-- `POST /stock-takes/:id/cancel` never mutates inventory and never creates stock movements.
-
-## Notification Center
-
-The minimal Notification Center is a per-user inbox over existing `Notification` rows.
-
-- `GET /notifications` returns only rows where `storeId` and `userId` match the authenticated user.
-- `isRead=true|false` filters by read state when supplied.
-- `POST /notifications/:id/read` marks one owned notification as read and sets `readAt`.
-- `POST /notifications/read-all` marks unread rows for the authenticated user as read.
-- `userId = null` notification rows are not exposed by the minimal inbox because broadcast read-state is deferred.
-- Realtime delivery, push/SSE/WebSocket, broadcast recipient expansion, and read-receipt tables are not part of this API.
-
-## Admin — chống phá hoại (2026-11-19)
-
-Tất cả dưới `/api/v1/admin/ops`, yêu cầu role `ADMIN`, ghi `audit_logs`. Lưu trong `system_settings` (không migration).
-
-- `POST /stores/purge` — `{ storeIds[1..100], dryRun?, blockCreators?, reason?, actorPassword? }`. `dryRun: true` = xem trước chỉ đọc (không cần mật khẩu). Xóa thật cần `reason` + `actorPassword`; chỉ xóa cửa hàng chưa có dữ liệu thật, kiểm tra lại trong transaction có khóa dòng lúc thực thi. Trạng thái từng shop: `DELETABLE | DELETED | SKIPPED | NOT_FOUND | FAILED`, kèm `creator` (IP/thiết bị từ nhật ký `STORE_REGISTERED`, hoặc `null`). `blockCreators: true` chặn vĩnh viễn IP/thiết bị của các shop **đã xóa thành công** qua danh sách chặn IP/thiết bị; kết quả riêng trong `blocks` (`BLOCKED | ALREADY_BLOCKED | FAILED`).
-- `GET|POST /security/ip-blocks`, `DELETE /security/ip-blocks/:id` — chặn IP/CIDR (403 `IP_BLOCKED`).
-- `GET|POST /security/device-blocks`, `DELETE /security/device-blocks/:id` — chặn `X-Device-Id` / `X-Device-Fp` (403 `DEVICE_BLOCKED`).
-- `GET /security/ip-activity` — IP truy cập nhiều nhất, audit theo IP, đăng ký gần đây kèm IP/thiết bị.
-- `GET /security/signup-email-policy` — danh sách tên miền email: có sẵn, từ env `SIGNUP_BLOCKED_EMAIL_DOMAINS`, do admin thêm, và chế độ chỉ cho phép.
-- `PUT /settings/ops.signup.blockedEmailDomains` `{ value: string[] }` và `PUT /settings/ops.signup.emailAllowlist` `{ value: { enabled, domains[] } }` — chuẩn hóa, loại trùng, khớp tên miền và tên miền con; danh sách chặn luôn ưu tiên; không cho bật danh sách cho phép rỗng. Có hiệu lực ngay (đọc DB mỗi lượt đăng ký).
-- Tắt đăng ký: setting có sẵn `signup.enabled` (`PUT /api/v1/admin/system/settings/signup.enabled`) — `/auth/send-register-otp` và `/auth/register` trả 403.
+1. Không tạo endpoint chỉ để phản chiếu máy móc từng bảng CSDL.
+2. Không làm gãy cấu trúc request/response đang chạy của Frontend Web và Mobile App khi không có task chuyển đổi rõ ràng.
+3. Mọi thay đổi về đường dẫn, trường dữ liệu, phân quyền hoặc idempotency phải được cập nhật đồng bộ vào tài liệu này và `docs/FRONTEND_HANDOVER.md`.

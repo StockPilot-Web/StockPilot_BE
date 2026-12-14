@@ -188,6 +188,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
     app.use('/api/v1/auth/forgot-password', authLimiter);
     app.use('/api/v1/auth/verify-otp', authLimiter);
     app.use('/api/v1/auth/reset-password', authLimiter);
+    app.use('/api/v1/scanner/pair', authLimiter);
   }
 
   // Health check endpoints

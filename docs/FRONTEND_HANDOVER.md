@@ -1,11 +1,11 @@
  # STOCKPILOT - TÀI LIỆU BÀN GIAO TÍCH HỢP FRONTEND (API HANDOVER DOCUMENT)
 
 > **Dự án**: StockPilot Backend (Quản lý kho & Bán hàng đa kênh / POS)  
-> **Phiên bản API**: `v1.0.0` (Production Hardening)  
-> **Base URL Development**: `http://localhost:3000/api/v1`  
+> **Phiên bản API**: `v1.0.0` (Production & Security Hardening)  
+> **Base URL Development**: `http://localhost:5000/api/v1`  
 > **Múi giờ chuẩn**: `Asia/Ho_Chi_Minh` (GMT+7)  
-> **Cập nhật lần cuối**: 02/10/2026  
-> **Git Repository**: [https://github.com/HuynhAn12/StockPilot_BE.git](https://github.com/HuynhAn12/StockPilot_BE.git) (Branch: `Sang`)
+> **Cập nhật lần cuối**: 14/12/2026  
+> **Git Repository**: [https://github.com/HuynhAn12/StockPilot_BE.git](https://github.com/HuynhAn12/StockPilot_BE.git) (Branch: `main` / `Hieu`)
 
 ---
 
@@ -54,7 +54,7 @@ cp .env.example .env
 # Chạy migration DB (MySQL 8)
 npx prisma migrate deploy
 
-# Khởi động server dev (Port 3000)
+# Khởi động server dev (Port 5000)
 npm run dev
 ```
 
@@ -393,3 +393,19 @@ apiClient.interceptors.response.use(
 
 **StockPilot Backend Team**  
 *Mọi thắc mắc hoặc cần mock data bổ sung, bạn có thể liên hệ trực tiếp đội backend để được hỗ trợ tức thì!*
+
+
+---
+
+## 7. BỔ SUNG PHÂN HỆ API MỚI (CẬP NHẬT 14/12/2026)
+
+Ngoài các mục `4.1`–`4.10` ở trên, Backend hiện đã mở đầy đủ các phân hệ sau (chi tiết payload xem tại [`docs/api.md`](./api.md)):
+
+- **Đăng ký OTP & Xác thực:** `POST /auth/send-register-otp`, `POST /auth/change-password`, `PATCH /auth/me/store`.
+- **POS PayOS VietQR:** `POST /pos/payos/create-link`, `GET /pos/payos/status/:orderCode`, `POST /pos/payos/webhook`.
+- **Máy quét mã vạch Mobile SSE (`/scanner`):** `GET /scanner/expo-url` (public); `POST /scanner/pair` (bắt buộc JWT, đúng `userId` sở hữu), `POST/GET /scanner/sessions`, `GET /scanner/sessions/:code/events` (SSE), `POST /scanner/sessions/:code/scan`, `DELETE /scanner/sessions/:code`.
+- **Cảnh báo Giá bất thường & Đề xuất Nhập kho Tự hành:** `PRICE_ANOMALY` trong `GET /alerts` (chỉ `SHOP_OWNER`); `GET /notifications/restock-proposals`, `POST /notifications/restock-proposals/:id/approve|reject`.
+- **Hỗ trợ Thuế HKD (`/tax-support`):** `GET /tax-support/revenue-threshold`, `GET /tax-support/revenue-book/preview`, `GET /tax-support/revenue-book` (CSV S1a-HKD).
+- **Sao lưu dữ liệu & Upload:** `GET /store-data/export`, `POST /upload/image`, `GET /upload/files/:filename`.
+- **Hỗ trợ Kỹ thuật (`/support` & `/admin/support`):** Cô lập ticket theo `createdById`, hỗ trợ đính kèm tối đa 4 ảnh qua endpoint bảo mật.
+- **Quản trị & Vận hành Bảo mật (`/admin` & `/admin/ops`):** Quản lý Leads CRM, AI Usage, System Health/Settings, Jobs, Khóa IP/Thiết bị, Mở khóa đăng nhập, 2FA Admin, Chuyển chủ shop & Purge cửa hàng rác.
