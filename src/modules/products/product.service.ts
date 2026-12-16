@@ -10,6 +10,7 @@ import { BusinessSyncService } from '../../common/services/business-sync.service
 import { HistoricalSalesService } from '../historical-sales/historical-sales.service';
 import { uploadImageBuffer } from '../upload/upload.service';
 import { logger } from '../../common/logger';
+import { toBusinessDateKey } from '../../common/utils/business-date';
 import { ProductExpiryService } from './product-expiry.service';
 
 export class ProductService {
@@ -197,6 +198,11 @@ export class ProductService {
       throw new ValidationError(`minStockLevel must be less than or equal to maxStockLevel for SKU ${invalidThreshold.sku}`);
     }
 
+    const normalizedCreateExpiry = ProductExpiryService.normalizeExpiryDate(input.expiryDate);
+    if (normalizedCreateExpiry && normalizedCreateExpiry < toBusinessDateKey(new Date())) {
+      throw new ValidationError('Không được chọn ngày hết hạn trước ngày hôm nay');
+    }
+
     const existingSKUs = await prisma.stockItem.findMany({
       where: {
         storeId,
@@ -339,6 +345,15 @@ export class ProductService {
 
   async updateProduct(storeId: number, id: number, input: z.infer<typeof updateProductSchema>, userId?: number) {
     const existingProduct = await this.getProductById(storeId, id);
+
+    const normalizedUpdateExpiry = ProductExpiryService.normalizeExpiryDate(input.expiryDate);
+    if (
+      normalizedUpdateExpiry &&
+      normalizedUpdateExpiry < toBusinessDateKey(new Date()) &&
+      normalizedUpdateExpiry !== existingProduct.expiryDate
+    ) {
+      throw new ValidationError('Không được chọn ngày hết hạn trước ngày hôm nay');
+    }
 
     const resolvedCategoryId = await this.resolveCategoryId(storeId, input);
 
