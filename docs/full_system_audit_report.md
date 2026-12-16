@@ -1,8 +1,8 @@
 # BÁO CÁO KIỂM TOÁN TOÀN DIỆN HỆ THỐNG (FULL SYSTEM AUDIT) — DỰ ÁN STOCKPILOT
 
-- **Ngày thực hiện kiểm toán:** `14/12/2026` *(Cập nhật lần cuối: `14/12/2026` sau khi vá và xác minh 2 lỗi `CRITICAL`: `SEC-01` & `OPS-01`)*
-- **Phạm vi kiểm toán:** Toàn bộ không gian làm việc `d:/stockpilot` bao gồm **Backend API** (`backend`, nền `863486a` + bản vá `SEC-01`), **Frontend Web** (`frontend`, nền `882786e` + bản vá `OPS-01`), **Ứng dụng Di động Expo** (`App mobile` + bản vá `SEC-01`), **Cơ sở dữ liệu Prisma / MySQL 8**, **Cấu hình Hạ tầng / Docker / Nginx / GitHub Actions CI-CD** và **Dữ liệu kiểm thử**.
-- **Trạng thái hiện tại:** Đã hoàn tất vá **2/2 lỗi `CRITICAL`** (`SEC-01`, `OPS-01`) và kiểm chứng lại bằng `lint`, `typecheck`, `build` và `scanner.test.ts` (**5/5 PASS**). Các hạng mục `HIGH`, `MEDIUM`, `LOW` còn lại giữ nguyên hiện trạng chờ xử lý tiếp.
+- **Ngày thực hiện kiểm toán:** `14/12/2026` *(Cập nhật lần cuối: `14/12/2026` sau khi vá và xác minh 2 lỗi `CRITICAL` (`SEC-01`, `OPS-01`), hoàn tất migration `DB-01`, cùng các bản sửa `FE-01`, `MOB-02`, `MOB-03`, `MOB-05`, `MOB-08`, `MOB-09` và bổ sung đủ 8/8 xuất CSV)*
+- **Phạm vi kiểm toán:** Toàn bộ không gian làm việc `d:/stockpilot` bao gồm **Backend API** (`backend`, nhánh `Hieu`/`main`, commit `342c965`), **Frontend Web** (`frontend`, nhánh `Hieu`/`main`, commit `34565a4`), **Ứng dụng Di động Expo** (`App mobile`, nhánh `master`, commit `c905aec`, EAS Update `production`), **Cơ sở dữ liệu Prisma / MySQL 8**, **Cấu hình Hạ tầng / Docker / Nginx / GitHub Actions CI-CD** và **Dữ liệu kiểm thử**.
+- **Trạng thái hiện tại:** Đã hoàn tất vá **9/28 hạng mục** (**2/2 `CRITICAL`**: `SEC-01`, `OPS-01`; **4 `HIGH`**: `DB-01`, `MOB-02`, `MOB-03`, `MOB-05`; **3 `MEDIUM`**: `FE-01`, `MOB-08`, `MOB-09`). Còn lại **19 hạng mục đang mở**: **0 `CRITICAL`**, **8 `HIGH`**, **6 `MEDIUM`** và **5 `LOW`**.
 
 > [!IMPORTANT]
 > Mọi nhận định trong báo cáo này đều được đối chiếu trực tiếp trên mã nguồn thực tế và kết quả chạy lệnh kiểm tra (`lint`, `typecheck`, `build`, `prisma validate`, `prisma migrate status`, `jest`). Báo cáo phân tách rõ **Lỗi thực tế (Confirmed Bugs)**, **Nguy cơ tiềm ẩn (Latent Risks)**, **Điểm chưa đồng nhất (Inconsistencies)** và **Đề xuất cải thiện (Actionable Improvements)**.
@@ -30,7 +30,7 @@ flowchart TB
 
     subgraph Core["Tầng Backend (Express 4 + TS + Prisma 6)"]
         MW["Middleware Pipeline<br/>Helmet · CORS · IPBlock · Auth · RBAC"]
-        Domain["24 Business Modules<br/>POS · Kho · Đơn · Thuế · Hỗ trợ · Admin"]
+        Domain["29 Business Modules<br/>POS · Kho · Đơn · Thuế · Hỗ trợ · Admin"]
         Engine["Decision Engine v1<br/>Nightly Scheduler · BusinessSync"]
         AI["Pilot AI Assistant<br/>Gemini / OpenAI / NVIDIA · SQLite"]
     end
@@ -58,19 +58,19 @@ flowchart TB
 
 | Thành phần | Công nghệ & Phiên bản chính | Quy mô tệp & Dòng lệnh (LOC) | Trạng thái Git & Dependencies |
 |---|---|---|---|
-| **Backend** (`d:/stockpilot/backend`) | Node.js 24 LTS, Express `4.21`, TypeScript `5.8`, Prisma `6.5`, MySQL `8.0`, Zod `3.24`, `@payos/node`, `better-sqlite3`, `xlsx`, `nodemailer`, `cloudinary`, Jest `29.7` | **373** tệp (316 tệp code/SQL/Prisma, **62.225 LOC**; 189 tệp `.ts` trong `src/`) | Nhánh `Hieu` sạch (`863486a`), `npm ls --depth=0` hợp lệ 100% |
-| **Frontend Web** (`d:/stockpilot/frontend`) | React `19.2`, Vite `8.0`, Tailwind CSS `4.2`, Zustand `5.0`, TanStack Query `5.99`, React Router `7.13`, Axios `1.14`, Recharts `3.8`, Lucide, Oxlint `1.59` | **175** tệp (138 tệp JS/JSX/CSS trong `src/`, **58.491 LOC**) | Nhánh `Hieu` sạch (`882786e`), `npm ls --depth=0` hợp lệ 100% |
-| **Mobile App** (`d:/stockpilot/App mobile`) | Expo `~55.0.15`, React Native `0.83.4`, TypeScript `5.9`, `expo-camera`, `expo-notifications`, `AsyncStorage` | **33** tệp (**5.766 LOC** mã nguồn TS/TSX, cộng `package-lock.json` tổng 13.165 dòng) | Có `.git` local sạch, chưa cấu hình CI/EAS build (`eas.json` chưa có) |
+| **Backend** (`d:/stockpilot/backend`) | Node.js 24 LTS, Express `4.21`, TypeScript `5.8`, Prisma `6.5`, MySQL `8.0`, Zod `3.24`, `@payos/node`, `better-sqlite3`, `xlsx`, `nodemailer`, `cloudinary`, Jest `29.7` | **368** tệp (316 tệp code/SQL/Prisma, **62.474 LOC**; 189 tệp `.ts` trong `src/`, **34.889 LOC**) | Nhánh `Hieu` sạch (`342c965`), `npm ls --depth=0` hợp lệ 100% |
+| **Frontend Web** (`d:/stockpilot/frontend`) | React `19.2`, Vite `8.0`, Tailwind CSS `4.2`, Zustand `5.0`, TanStack Query `5.99`, React Router `7.13`, Axios `1.14`, Recharts `3.8`, Lucide, Oxlint `1.59` | **175** tệp (138 tệp JS/JSX/CSS trong `src/`, **58.654 LOC**; tổng 139 tệp code **58.673 LOC**) | Nhánh `Hieu` sạch (`34565a4`), `npm ls --depth=0` hợp lệ 100% |
+| **Mobile App** (`d:/stockpilot/App mobile`) | Expo `~55.0.15`, React Native `0.83.4`, TypeScript `5.9`, `expo-camera`, `expo-notifications`, `AsyncStorage` | **33** tệp (16 tệp code **5.761 LOC**; 14 tệp trong `src/` **4.422 LOC**) | Nhánh `master` sạch (`c905aec`), đã cấu hình EAS Update (`app.json`), chưa có `eas.json` |
 | **Thư mục gốc** (`d:/stockpilot`) | Chứa 3 thư mục dự án, bộ dữ liệu mẫu `import_data_2026/` và 4 tài liệu `.docx`/`.pdf` | Không có `README.md` gốc, không có `package.json` workspace gốc | Thừa thư mục tạm `d:/stockpilot/__pycache__` chứa 2 file `.pyc` |
 
 ### 3. Các module chính & Kiểm toán cấu trúc thư mục (Phần 1.1 – 1.7)
 
-1. **Phân chia trách nhiệm Backend (`24 modules` trong `backend/src/modules/`):**
+1. **Phân chia trách nhiệm Backend (`29 modules` trong `backend/src/modules/`):**
    - Tổ chức nhất quán theo mô hình phân lớp `*.routes.ts` → `*.schema.ts` (Zod) → `*.controller.ts` → `*.service.ts`.
    - Các nhóm nghiệp vụ: Xác thực & Người dùng (`auth`, `users`), Danh mục & Hàng hóa (`categories`, `products`, `upload`), Kho vận (`inventory` kèm `stock-ledger.service.ts`, `stock-takes`), Bán hàng & Thanh toán (`pos` gồm Cash/PayOS/MoMo, `orders`, `returns`, `store-payment-config`, `scanner`), Dữ liệu & Thuế (`import-export`, `historical-sales`, `store-data`, `tax-support`, `analytics`), Trí tuệ nhân tạo & Cảnh báo (`decision-engine`, `alerts`, `pricing`, `assistant`, `notifications`), Công khai & Quản trị (`public`, `support`, `audit-logs`, `admin`, `admin-ops`).
    - Lớp dùng chung `backend/src/common/` tách bạch rõ `middleware/` (`auth`, `rbac`, `tenant`, `validate`, `idempotency`, `sensitive-fields`, `ip-block`, `error-handler`, `rate-limit`), `services/` (`audit-log`, `business-sync`, `db-lease`, `email`, `sms`, `login-guard`, `two-factor`, `push-notification`, `secret-encryption`, `system-settings`, `turnstile`) và `utils/`.
 2. **Phân chia trách nhiệm Frontend (`frontend/src/`):**
-   - Chia theo vai trò tại `src/pages/`: `owner/` (8 trang), `staff/` (`PosPage.jsx`), `shared/` (5 trang dùng chung Owner/Staff), `admin/` (9 trang quản trị nền tảng) và trang công khai (`LandingPage.jsx`, `LegalPage.jsx`, `LoginPage.jsx`, `RegisterPage.jsx`).
+   - Chia theo vai trò tại `src/pages/`: `owner/` (7 trang), `staff/` (3 trang: `PosPage.jsx`, `InventoryPage.jsx`, `StaffOperationalDashboard.jsx`), `shared/` (9 trang gồm `LoginPage.jsx`, `RegisterPage.jsx`, `ForgotPasswordPage.jsx`, `DashboardPage.jsx`, `ProductsPage.jsx`, `AlertsPage.jsx`, `AIAssistantPage.jsx`, `SupportPage.jsx`, `CategoriesPage.jsx`), `admin/` (9 trang quản trị nền tảng + tệp/thư mục phụ) và thư mục gốc `pages/` (`LandingPage.jsx`, `LegalPage.jsx`, `legalContent.js`).
    - Tuy nhiên tồn tại sự **pha trộn cấu trúc thư mục**: Zustand stores đặt nhầm bên trong `src/components/store/` (`authStore.js`, `productStore.js`, `orderStore.js`, `pricingStore.js`, `uiStore.js`) kèm một file cầu nối 2 dòng tại [authStore.js](../../frontend/src/store/authStore.js#L1-L2); chỉ riêng tính năng thuế tách theo chuẩn feature-sliced tại `src/features/tax-support/`, còn lại đặt dàn trải ở `src/components/` và `src/services/`.
 3. **Tệp dư thừa, không sử dụng (Dead Code) hoặc đặt sai vị trí đã phát hiện:**
    - **Frontend — 5 tệp hoàn toàn không được import ở bất kỳ đâu:**
@@ -90,12 +90,12 @@ flowchart TB
 
 | Hạng mục | Trạng thái | Mức độ rủi ro | Mô tả |
 |---|---|---|---|
-| **Frontend** | Hoàn thiện phần lớn (Build & Lint PASS) | **MEDIUM** | Đầy đủ giao diện cho 3 vai trò (`SHOP_OWNER`, `WAREHOUSE_STAFF`, `ADMIN`), `oxlint` 0 lỗi, `vite build` thành công. Tồn tại 12 file monolithic >1.100 dòng (`OrdersPage.jsx` 4.951 dòng), 5 file dead code, thiếu UI Web cho `AutonomousRestock`, một số lỗi chồng lấn CSS (`StaffPage.jsx`) và hoàn toàn chưa có automated test. |
-| **Backend** | Kiến trúc vững, Build/Lint/Typecheck PASS | **HIGH** | 24 module phân lớp rõ ràng, giao dịch kho `FOR UPDATE` + `Idempotency` chuẩn xác. **Đã vá lỗ hổng `SEC-01` tại `/scanner/pair`**; vẫn còn `SEC-02` CORS production mở cho `*.vercel.app` & `startsWith('http://localhost')`, cùng lưu trữ file JSON không khóa cho MoMo & Scanner (`BE-02`). |
-| **API** | Đồng bộ ~95% hợp đồng REST/SSE | **MEDIUM** | Chuẩn hóa envelope `{ success, data, error }`, có middleware lọc trường nhạy cảm `sensitiveFieldsMiddleware`. Còn một số điểm lệch: Mobile gọi `/api/v1/auth/health` (404), thông điệp JSON `forgotPassword` bằng SĐT báo sai kênh gửi, một số route alias kép (`/pricing` vs `/recommendations`). |
+| **Frontend** | Hoàn thiện phần lớn (Build & Lint PASS) | **MEDIUM** | Đầy đủ giao diện cho 3 vai trò (`SHOP_OWNER`, `WAREHOUSE_STAFF`, `ADMIN`), `oxlint` 0 lỗi, `vite build` thành công. **Đã khắc phục `FE-01` (`StaffPage.jsx`) và bổ sung đủ 8/8 xuất CSV**. Còn 14 tệp monolithic >1.100 dòng (`OrdersPage.jsx` 4.986 dòng), 5 tệp dead code, chưa có UI Web cho `Stock Takes`, và chưa có automated test. |
+| **Backend** | Kiến trúc vững, Build/Lint/Typecheck PASS | **HIGH** | 29 module phân lớp rõ ràng, giao dịch kho `FOR UPDATE` + `Idempotency` chuẩn xác. **Đã vá `SEC-01` tại `/scanner/pair` và bổ sung `DELETE /notifications/push-token` (`MOB-03`) + throttle 30s (`MOB-09`)**; vẫn còn `SEC-02` CORS production mở cho `*.vercel.app` & `startsWith('http://localhost')`, cùng lưu trữ JSON chưa khóa giao dịch cho `AutonomousRestock` (`BE-01`) & MoMo (`BE-02`). |
+| **API** | Đồng bộ ~96% hợp đồng REST/SSE | **MEDIUM** | Chuẩn hóa envelope `{ success, data, error }`, có middleware lọc trường nhạy cảm `sensitiveFieldsMiddleware`. Còn một số điểm lệch: Mobile gọi `/api/v1/auth/health` (404, `MOB-06`), thông điệp JSON `forgotPassword` bằng SĐT báo sai kênh gửi (`BE-03`), một số route alias kép (`/pricing` vs `/recommendations`). |
 | **Database** | 38 Models chuẩn hóa (`DB-01` đã migrate) | **MEDIUM** | Toàn bộ tiền tệ dùng `Decimal(15,2)` (0 cột `Float`), khóa ngoại `onDelete` đầy đủ. **Đã chạy xong migration #21 trên MySQL local (`stockpilot` & `stockpilot_test`)**; còn thiếu 3 composite index (`DB-02`), lạm dụng `system_settings` JSON cho phiếu nhập AI và `LongBlob` cho ảnh hỗ trợ (`DB-03`). |
-| **Business Logic** | Lõi POS / PayOS / Kho / AI chặt chẽ | **HIGH** | Luồng POS tiền mặt, PayOS VietQR, trả hàng một phần, kiểm kê kho, Decision Engine và sổ doanh thu thuế hoạt động sâu và nhất quán. Luồng MoMo POS bị tạo đơn `DRAFT` trước khi kiểm tra cấu hình và thiếu khóa chống trừ kho kép; SMS OTP đang ở chế độ giả lập; nút Quét QR trong App Mobile mâu thuẫn với mã QR mở Expo trên Web POS. |
-| **Security** | Đa lớp (`SEC-01` đã vá, còn `HIGH`) | **HIGH** | Có Bcrypt, Refresh Token Rotation + Replay Detection, AES-256-GCM cho khóa PayOS, Login Lockout, IP/Device Block, 2FA TOTP cho Admin và RBAC đa tầng. **Đã vá `SEC-01` (khóa `/scanner/pair` + cô lập `userId`)**; còn `SEC-02` (CORS production quá rộng), `MOB-02`/`MOB-03`/`MOB-04` (Mobile logout/SecureStore) và `OPS-09` (`backup-db.js`). |
+| **Business Logic** | Lõi POS / PayOS / Kho / AI chặt chẽ | **HIGH** | Luồng POS tiền mặt, PayOS VietQR, trả hàng một phần, kiểm kê kho, Decision Engine, sổ doanh thu thuế và **ghép nối Mobile QR (`MOB-05` đã sửa) + Acknowledge cảnh báo trên Mobile (`MOB-08` đã sửa)** hoạt động nhất quán. Còn `BE-02` (MoMo tạo đơn `DRAFT` trước khi kiểm tra cấu hình và thiếu khóa chống trừ kho kép — đang ẩn trên Web); SMS OTP đang ở chế độ giả lập. |
+| **Security** | Đa lớp (`SEC-01`, `MOB-02`, `MOB-03` đã vá) | **HIGH** | Có Bcrypt, Refresh Token Rotation + Replay Detection, AES-256-GCM cho khóa PayOS, Login Lockout, IP/Device Block, 2FA TOTP cho Admin và RBAC đa tầng. **Đã vá `SEC-01` (`/scanner/pair`) và `MOB-02`/`MOB-03` (Mobile logout thu hồi phiên, gỡ push token, xóa state/history)**; còn `SEC-02` (CORS production quá rộng), `MOB-04` (`AsyncStorage` chưa mã hóa SecureStore) và `OPS-07`/`OPS-09` (`backup-db.js`). |
 | **Testing** | Backend mạnh (77/77 suites PASS), FE & Mobile = 0% | **MEDIUM** | Backend đạt **63/63 suites** (unit/API) và **14/14 suites / 78 tests PASS** trên MySQL thực tế sau khi chạy migration #21 (có 1 cảnh báo Jest force-exit worker leak). Frontend Web và Mobile App chưa có bất kỳ unit/E2E test nào. |
 | **Deployment** | Có Docker + GitHub Actions (`OPS-01` đã vá) | **HIGH** | **Đã vá `OPS-01` (`location ^~ /api/` trong `frontend/nginx.conf`)** để ảnh local `.jpg/.png/.gif` đi qua `backend:5000` không còn 404. Vẫn còn `OPS-04` (CD `deploy-vps.yml` chạy song song không chờ CI pass), `OPS-05` (`deploy.sh` chạy container mới trước `prisma migrate deploy` & thiếu backup), và `OPS-02` (thiếu `frontend/.dockerignore`). |
 
@@ -108,8 +108,8 @@ flowchart TB
 | # | Nhóm chức năng | 1.UI | 2.API | 3.DB | 4.Logic | 5.Input | 6.Err | 7.Edge | 8.RBAC | 9.Sync | 10.Test | Phân loại | Bằng chứng xác minh chính |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | 1 | Trang chủ công khai, Bảng giá & Form Tư vấn (Leads) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | **Hoàn thiện** | [LandingPage.jsx](../../frontend/src/pages/LandingPage.jsx), [public.routes.ts](../src/modules/public/public.routes.ts#L9-L21), gộp trùng theo SĐT (`submissionCount`) |
-| 2 | Đăng ký Chủ cửa hàng + OTP Email + Turnstile CAPTCHA | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | **Hoàn thiện** | [RegisterPage.jsx](../../frontend/src/pages/RegisterPage.jsx), [auth.service.ts](../src/modules/auth/auth.service.ts#L32-L319) (Transaction tạo Store + Warehouse + Owner) |
-| 3 | Đăng nhập, Refresh Token Rotation, Lockout & 2FA Admin | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | **Hoàn thiện** | [LoginPage.jsx](../../frontend/src/pages/LoginPage.jsx), [auth.service.ts](../src/modules/auth/auth.service.ts#L327-L527), `LoginGuardService`, `TwoFactorService` |
+| 2 | Đăng ký Chủ cửa hàng + OTP Email + Turnstile CAPTCHA | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | **Hoàn thiện** | [RegisterPage.jsx](../../frontend/src/pages/shared/RegisterPage.jsx), [auth.service.ts](../src/modules/auth/auth.service.ts#L32-L319) (Transaction tạo Store + Warehouse + Owner) |
+| 3 | Đăng nhập, Refresh Token Rotation, Lockout & 2FA Admin | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | **Hoàn thiện** | [LoginPage.jsx](../../frontend/src/pages/shared/LoginPage.jsx), [auth.service.ts](../src/modules/auth/auth.service.ts#L327-L527), `LoginGuardService`, `TwoFactorService` |
 | 4 | Quên mật khẩu (Khôi phục qua Email / Tra cứu bằng SĐT) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | **Hoàn thiện** *(Gmail OTP)* | [ForgotPasswordPage.jsx](../../frontend/src/pages/shared/ForgotPasswordPage.jsx#L22-L137) dùng Gmail OTP; kênh SMS OTP đang phát triển theo xác nhận phạm vi |
 | 5 | Quản lý Danh mục sản phẩm (Categories) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | **Hoàn thiện** *(Danh mục cố định)* | Chủ ý thiết kế danh mục ngành hàng cố định trên Web (không thêm/sửa/xóa độc lập; `/categories` redirect về `/pos` tại [App.jsx](../../frontend/src/App.jsx#L217)) |
 | 6 | Quản lý Sản phẩm, Biến thể SKU, Giá bán dưới vốn & Upload ảnh | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | **Hoàn thiện** | [ProductsPage.jsx](../../frontend/src/pages/shared/ProductsPage.jsx), [AddProduct.jsx](../../frontend/src/components/AddProduct.jsx#L260-L311), [product.schema.ts](../src/modules/products/product.schema.ts#L3-L95); đã vá Nginx `^~ /api/` (`OPS-01`) cho ảnh fallback local |
@@ -132,7 +132,7 @@ flowchart TB
 | 23 | Quản lý Nhân sự & Hiệu suất Bán hàng (Staff Management) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | **Hoàn thiện** | **Đã khắc phục `FE-01` (`14/12/2026`):** nền đặc `bg-slate-50`, tránh nút AI che công tắc, KPI lấy tổng toàn cửa hàng từ [user.service.ts](../src/modules/users/user.service.ts) |
 | 24 | Trung tâm Thông báo Web & Push Notification Di động | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | **Hoàn thiện** | **Đã khắc phục `MOB-02`, `MOB-03`, `MOB-09` (`14/12/2026`):** gỡ push token & thu hồi phiên khi logout Mobile, dọn state/history, ẩn Test Push với Staff, chuẩn hóa `.toLowerCase()` tap push & throttle `syncRealNotifications` 30s |
 | 25 | Hỗ trợ Kỹ thuật 2 chiều (Store User ↔ Platform Admin kèm đính kèm ảnh) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | **Hoàn thiện** | [support.routes.ts](../src/modules/support/support.routes.ts#L46-L71), đã cô lập riêng ticket giữa Chủ shop và từng Nhân viên theo `createdById` |
-| 26 | Quản trị Nền tảng (Admin Users/Stores/Leads/Audit/System & AdminOps/Security) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | **Hoàn thiện** | [admin.routes.ts](../src/modules/admin/admin.routes.ts#L28-L105), [admin-ops.routes.ts](../src/modules/admin-ops/admin-ops.routes.ts#L56-L150) (Quản lý Job, Khóa IP/Thiết bị, Mở khóa đăng nhập, Chuyển chủ shop, Dọn rác, 2FA, Broadcast) |
+| 26 | Quản trị Nền tảng (Admin Users/Stores/Leads/Audit/System & AdminOps/Security) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | **Hoàn thiện** | [admin.routes.ts](../src/modules/admin/admin.routes.ts#L28-L83), [admin-ops.routes.ts](../src/modules/admin-ops/admin-ops.routes.ts#L56-L150) (Quản lý Job, Khóa IP/Thiết bị, Mở khóa đăng nhập, Chuyển chủ shop, Dọn rác, 2FA, Broadcast) |
 
 ---
 
@@ -150,7 +150,7 @@ Dưới đây là đặc tả và kết quả kiểm toán **8 quy trình nghi�
 4. **Dữ liệu đầu ra:** `{ user, store, warehouse, tokens: { accessToken, refreshToken } }`.
 5. **Điều kiện chuyển bước:** OTP chưa hết hạn (10 phút), nhập sai tối đa 5 lần; tài khoản không bị khóa tạm bởi `LoginGuardService`.
 6. **Các trường hợp ngoại lệ & Lỗi phát hiện:**
-   - **Điểm đứt gãy trên Mobile (`MOB-02`, `MOB-03`):** `handleLogout` tại [App.tsx](../../App%20mobile/App.tsx#L713-L724) chỉ xóa `AsyncStorage` cục bộ, **không gọi `POST /api/v1/auth/logout`** (phiên `auth_sessions` vẫn sống trên DB 7 ngày) và **không hủy đăng ký Expo Push Token**, cũng không xóa state RAM (`proposals`, `storeAlerts`, `scanHistory`).
+   - **[ĐÃ KHẮC PHỤC `MOB-02`, `MOB-03`]:** `handleLogout` tại [App.tsx](../../App%20mobile/App.tsx#L737-L768) và `clearAllAuth` tại [storage.ts](../../App%20mobile/src/services/storage.ts#L94-L103) đã gọi đồng thời `DELETE /api/v1/notifications/push-token` và `POST /api/v1/auth/logout`, xóa toàn bộ state nhạy cảm (`proposals`, `storeAlerts`, `scanHistory`, `lastScannedItem`) và bọc `RestockProposalsModal` theo `user?.role === 'SHOP_OWNER'`. Tuy nhiên token trên Mobile vẫn lưu plaintext trong `AsyncStorage` (`MOB-04`).
    - **Bỏ qua OTP/Turnstile ở môi trường non-production:** Tại [auth.service.ts](../src/modules/auth/auth.service.ts#L132-L170), nếu `NODE_ENV !== 'production'` và client không truyền `otp` hoặc `turnstileToken`, `registerOwner` cho phép tạo thẳng cửa hàng không cần OTP.
 7. **Điểm kết thúc:** Người dùng vào đúng không gian theo vai trò (`/dashboard` hoặc `/pos`) hoặc về `/login` với toàn bộ phiên bị thu hồi.
 
@@ -218,9 +218,8 @@ Dưới đây là đặc tả và kết quả kiểm toán **8 quy trình nghi�
 4. **Dữ liệu đầu ra:** `DecisionSnapshot`, `Alert`, `PricingRecommendation`, `Notification` và `RestockProposal`.
 5. **Điều kiện chuyển bước:** Cảnh báo `OPEN` → Nhân viên hoặc Chủ shop `ACKNOWLEDGED` → Chỉ Chủ shop `RESOLVED`; Đề xuất giá `PENDING` → Chủ shop `ACCEPTED` / `MODIFIED` (cập nhật ngay `StockItem.sellingPrice` + `PriceHistory`) / `REJECTED` / tự `EXPIRED`.
 6. **Các trường hợp ngoại lệ & Lỗi phát hiện:**
-   - Trên máy local hiện tại, bảng `engine_configs` thiếu cột `maxCostMarkupPct` do chưa chạy migration #21 (`DB-01`).
-   - Phiếu nhập hàng tự hành `AI-PO-...` không thể xem hay duyệt trên Web (`D.1`) và đọc-ghi JSON không khóa giao dịch (`BE-01`).
-   - Trên Mobile App, nhân viên kho không có nút bấm `Acknowledge` cảnh báo (`MOB-08`).
+   - **[ĐÃ KHẮC PHỤC `DB-01`, `MOB-08`]:** Migration #21 (`20261209201000_price_anomaly`) đã được áp dụng trên cả `stockpilot` và `stockpilot_test`; `AlertsScreen.tsx` trên Mobile đã có badge `Đã tiếp nhận` (`ACKNOWLEDGED`) và nút *"Báo đã kiểm tra"* cho cả chủ shop và nhân viên kho.
+   - Phiếu nhập hàng tự hành `AI-PO-...` chủ ý chỉ duyệt trên App Mobile (theo phạm vi đã xác nhận) và hiện vẫn đọc-ghi JSON trong `system_settings` không khóa giao dịch (`BE-01`).
 7. **Điểm kết thúc:** Giá bán mới hoặc phiếu nhập kho mới được áp dụng trực tiếp vào danh mục/tồn kho cửa hàng.
 
 #### Quy trình 8: Quản trị Nền tảng, Hỗ trợ Kỹ thuật & Vận hành Bảo mật (Platform Admin & Ops)
@@ -245,7 +244,7 @@ Dưới đây là đặc tả và kết quả kiểm toán **8 quy trình nghi�
   - Có cơ chế chống trùng lặp giao dịch ở tầng DB: `@@unique([storeId, operation, key])` trên `idempotency_requests`, `@@unique([storeId, sourceRowHash])` trên `historical_sales`, `@@unique([provider, providerReference])` trên `payments`, `@@unique([storeId, fingerprint])` trên `alerts`.
   - Toàn bộ **37 lệnh `$queryRaw` / `$executeRaw`** trên toàn Backend đều dùng **Prisma Tagged Template Literals** (`Prisma.sql` / `${param}` / `Prisma.join`) tham số hóa an toàn; **không có bất kỳ lệnh `$queryRawUnsafe` hay `$executeRawUnsafe` nào** (chống SQL Injection triệt để). Các truy vấn thống kê doanh thu tại [analytics.service.ts](../src/modules/analytics/analytics.service.ts#L68-L195) và [revenue-ledger.service.ts](../src/modules/tax-support/revenue-ledger.service.ts#L87-L105) đều cộng bù múi giờ Việt Nam (`+07:00`).
 - **Các khiếm khuyết CSDL phát hiện:**
-  1. **Local DB chưa chạy migration thứ 21 (`DB-01` — HIGH):** Lệnh `npx prisma migrate status` trả mã lỗi `1` do migration `20261209201000_price_anomaly` (thêm cột `maxCostMarkupPct` và enum `PRICE_ANOMALY`) chưa được apply trên cả `stockpilot` lẫn `stockpilot_test` ở máy local.
+  1. **Local DB đã đồng bộ Migration #21 (`DB-01` — ĐÃ KHẮC PHỤC):** Đã chạy `npx prisma migrate deploy` trên cả `stockpilot` và `stockpilot_test`; `npx prisma migrate status` hiện báo `Database schema is up to date!` (21/21 migrations).
   2. **Thiếu 3 chỉ mục (Composite Indexes) quan trọng cho truy vấn tần suất cao (`DB-02` — MEDIUM):**
      - Bảng `stock_items` ([schema.prisma](../prisma/schema.prisma#L340-L374)): Cột `barcode` không có `@@index([storeId, barcode])` và không có unique constraint cho mã vạch đang hoạt động trong cùng cửa hàng, khiến mỗi lần quét mã vạch POS phải quét tuần tự theo `storeId`.
      - Bảng `orders` ([schema.prisma](../prisma/schema.prisma#L451)): Có `@@index([storeId, status, createdAt])` nhưng thiếu `@@index([storeId, status, fulfilledAt])` trong khi Dashboard Analytics và Sổ thuế đều lọc theo khoảng `fulfilledAt`.
@@ -260,15 +259,15 @@ Dưới đây là đặc tả và kết quả kiểm toán **8 quy trình nghi�
 - **Các lỗ hổng & rủi ro bảo mật cần lưu ý:**
   1. **`SEC-01` (`CRITICAL` — ĐÃ KHẮC PHỤC & XÁC MINH 14/12/2026):** Đã khóa `authMiddleware`, kiểm tra đúng `userId` sở hữu và loại bỏ phát hành JWT mới tại `POST /api/v1/scanner/pair` (`tests/scanner.test.ts` 5/5 PASS).
   2. **`SEC-02` (HIGH):** Cấu hình CORS Production tại [app.ts](../src/app.ts#L71-L98) cho phép `origin.endsWith('.vercel.app')`, `origin.startsWith('http://localhost')` (khớp cả `http://localhost.attacker.com`!) và `origin.startsWith('http://127.0.0.1')` (khớp cả `http://127.0.0.1.attacker.com`!) đi kèm `credentials: true`.
-  3. **`MOB-02` & `MOB-03` (HIGH):** Lưu trữ JWT dạng văn bản thuần trong `AsyncStorage` (`MOB-04`), không thu hồi phiên/push token và không xóa dữ liệu giá vốn trong bộ nhớ khi đăng xuất trên điện thoại dùng chung.
+  3. **`MOB-02` & `MOB-03` (ĐÃ KHẮC PHỤC) vs `MOB-04` (HIGH):** Đã sửa `handleLogout` trên Mobile để thu hồi refresh token, gỡ push token và xóa state/history; tuy nhiên JWT vẫn đang lưu dạng văn bản thuần trong `AsyncStorage` chưa mã hóa qua `expo-secure-store` (`MOB-04`).
   4. **`OPS-09` (HIGH):** Script sao lưu [backup-db.js](../scripts/backup-db.js#L50) truyền thẳng mật khẩu MySQL qua tham số dòng lệnh `-p${password}`, làm lộ mật khẩu DB cho mọi tiến trình đọc `ps aux` / `/proc` trên máy chủ.
   5. **Lưu trữ JWT trên Web (`localStorage`) & CSRF:** Web lưu `accessToken`/`refreshToken` trong `localStorage` (`stockpilot-auth`) và xác thực bằng header `Authorization: Bearer` (không dùng Cookie phiên), do đó **không bị tấn công CSRF cổ điển**, nhưng đổi lại nhạy cảm nếu phát sinh XSS từ thư viện thứ ba.
 
 #### 4.3. Kiểm toán Chất lượng Mã nguồn (Phần 7)
 - **Tuân thủ kiểu & chuẩn code:** Cả 3 dự án đều đạt **0 lỗi** khi chạy trình kiểm tra tĩnh (`eslint --max-warnings=0`, `tsc --noEmit` cho Backend & Mobile, `oxlint` cho Frontend).
 - **Vấn đề God Files / Monolithic Components (`FE-03`, `BE-05` — MEDIUM):**
-  - Trên Frontend có **12 tệp vượt 1.100 dòng**, đặc biệt [OrdersPage.jsx](../../frontend/src/pages/owner/OrdersPage.jsx) (**4.951 dòng**), [PosPage.jsx](../../frontend/src/pages/staff/PosPage.jsx) (**3.252 dòng**), [ProductsPage.jsx](../../frontend/src/pages/shared/ProductsPage.jsx) (**2.704 dòng**). Một file gánh đồng thời state gọi API, xử lý Excel, in hóa đơn, modal thanh toán, SSE và hàng nghìn dòng JSX, rất khó bảo trì và viết unit test.
-  - Trên Backend có 6 service vượt 950 dòng (`import-export.service.ts` 1.516 dòng, `ai-decision.service.ts` 1.342 dòng, `assistant.service.ts` 1.163 dòng, `admin.service.ts` 1.162 dòng).
+  - Trên Frontend có **14 tệp vượt 1.100 dòng**, đặc biệt [OrdersPage.jsx](../../frontend/src/pages/owner/OrdersPage.jsx) (**4.986 dòng**), [PosPage.jsx](../../frontend/src/pages/staff/PosPage.jsx) (**3.252 dòng**), [ProductsPage.jsx](../../frontend/src/pages/shared/ProductsPage.jsx) (**2.704 dòng**). Một file gánh đồng thời state gọi API, xử lý Excel, in hóa đơn, modal thanh toán, SSE và hàng nghìn dòng JSX, rất khó bảo trì và viết unit test.
+  - Trên Backend có **5 service vượt 950 dòng** (`import-export.service.ts` 1.516 dòng, `ai-decision.service.ts` 1.342 dòng, `assistant.service.ts` 1.163 dòng, `admin.service.ts` 1.162 dòng, `decision-engine.service.ts` 983 dòng).
 - **Trùng lặp logic & Bỏ qua cấu hình tập trung:**
   - Hàm `normalizeApiUrl` (45 dòng) bị copy-paste y hệt ở 2 nơi ([api.js](../../frontend/src/api.js#L2-L41) và [apiClient.js](../../frontend/src/lib/apiClient.js#L8-L48)).
   - Hơn **20 biến môi trường** (`SMTP_*`, `GMAIL_*`, `CLOUDINARY_*`, `PUBLIC_API_URL`, `SMS_*`, `EXPO_*`, `SCANNER_SESSIONS_PATH`, `BLOCKED_IPS`, `ADMIN_ALERT_EMAILS`) đọc trực tiếp từ `process.env.*` rải rác trong 15 file thay vì đi qua schema Zod tập trung tại [env.ts](../src/config/env.ts).
@@ -282,7 +281,7 @@ Toàn bộ các lệnh dưới đây đã được **chạy trực tiếp trên 
 |---|---|---|---|---|
 | **Backend** | Kiểm tra Dependencies | `npm ls --depth=0` | `0` (PASS) | Đầy đủ toàn bộ package, không xung đột tree |
 | **Backend** | Kiểm tra Prisma Schema | `npx prisma validate` | `0` (PASS) | `The schema at prisma\schema.prisma is valid` (38 models, 21 enums) |
-| **Backend** | Trạng thái DB Migration | `npx prisma migrate status` | **`1` (FAIL)** | 21 migrations; **`20261209201000_price_anomaly` chưa được apply** trên MySQL local `localhost:3306/stockpilot` |
+| **Backend** | Trạng thái DB Migration | `npx prisma migrate status` | **`0` (PASS)** | 21/21 migrations đã đồng bộ: **`Database schema is up to date!`** trên MySQL local `localhost:3306/stockpilot` *(đã vá `DB-01`)* |
 | **Backend** | Kiểm tra ESLint | `npm run lint` (`--max-warnings=0`) | `0` (PASS) | **0 lỗi, 0 cảnh báo** trên toàn bộ `src/` và `tests/` |
 | **Backend** | Kiểm tra TypeScript | `npm run typecheck` (`tsc --noEmit`) | `0` (PASS) | **0 lỗi kiểu dữ liệu** |
 | **Backend** | Build Production | `npm run build` (`tsconfig.build.json`) | `0` (PASS) | Biên dịch sạch sang `dist/` |
@@ -298,7 +297,7 @@ Toàn bộ các lệnh dưới đây đã được **chạy trực tiếp trên 
 #### 4.5. Kiểm toán Giao diện & Trải nghiệm Người dùng — UI/UX (Phần 9)
 - **Điểm tốt:** Ngôn ngữ thiết kế đồng bộ, hỗ trợ song ngữ Việt/Anh (`useTranslation`), có `ErrorBoundary` bọc từng trang tại `App.jsx`, có `Toast` thông báo, skeleton loading, empty states rõ ràng, responsive tốt với `Sidebar` (desktop) + `MobileBottomNav` (di động) và bộ chọn ngày/tháng tiếng Việt `VietnameseDatePickers.jsx` trên trang Đơn hàng & Thuế.
 - **Các lỗi UI/UX thực tế phát hiện:**
-  1. **Xuyên thấu chữ và che khuất nút ở `StaffPage.jsx` (`FE-01` — MEDIUM):** Thanh tiêu đề `"Hồ sơ & Chỉnh sửa"` dùng nền bán trong suốt `bg-slate-50/50 sticky top-0 z-10` ([StaffPage.jsx](../../frontend/src/pages/owner/StaffPage.jsx#L985)) khiến các huy hiệu `NV-xxx`, `Chủ shop`, `Hoạt động` bị nhòe xuyên qua khi cuộn; đồng thời khung phải cao `calc(100vh-8rem)` bị nút nổi `"Hỏi Trợ lý AI"` (`fixed bottom-5 right-5 z-40`) đè lên công tắc `"Cho phép đăng nhập"`.
+  1. **Xuyên thấu chữ và che khuất nút ở `StaffPage.jsx` (`FE-01` — ĐÃ KHẮC PHỤC):** Đã đổi header sticky sang nền đặc `bg-slate-50` ([StaffPage.jsx](../../frontend/src/pages/owner/StaffPage.jsx#L1000)), chừa khoảng đệm `lg:max-h-[calc(100vh-11.5rem)] mb-24` tránh FAB AI nổi và lấy KPI tổng toàn cửa hàng từ Backend (`storeSummary`).
   2. **Chưa đồng bộ bộ chọn ngày tiếng Việt trên 3 màn hình (`FE-02` — LOW):** Vẫn còn 5 thẻ `<input type="date">` mặc định của trình duyệt (hiển thị `mm/dd/yyyy` tiếng Anh theo OS) tại [AddProduct.jsx](../../frontend/src/components/AddProduct.jsx#L922), [AdminAuditPage.jsx](../../frontend/src/pages/admin/AdminAuditPage.jsx#L486-L495) và [AdminSystemPage.jsx](../../frontend/src/pages/admin/AdminSystemPage.jsx#L511-L523).
   3. **Tương phản màu trắng-trên-trắng và cắt khoảng trắng mật khẩu trên Mobile App (`MOB-10` — LOW/MEDIUM):** `LoginModal.tsx:130` tự ý xóa khoảng trắng trong ô mật khẩu; `RecentScansSheet.tsx` và `RestockProposalsModal.tsx` có một số style chữ sáng `#F8FAFC`/`#E2E8F0` đặt trên nền thẻ trắng `#FFFFFF`; `Header.tsx` không gắn nút bật đèn Flash (Torch) dù `App.tsx` đã khai báo state `torch`.
 
@@ -318,7 +317,7 @@ Toàn bộ các lệnh dưới đây đã được **chạy trực tiếp trên 
 
 ## C. DANH SÁCH LỖI PHÁT HIỆN CHI TIẾT (PHẦN 11.C)
 
-Tổng cộng ban đầu phát hiện **26 lỗi và vấn đề kỹ thuật**, sau khi hoàn tất vá **2 lỗi `CRITICAL`** (`SEC-01`, `OPS-01`), hiện trạng còn lại: **0 CRITICAL (2 đã khắc phục)**, **10 HIGH**, **9 MEDIUM** và **5 LOW**.
+Tổng cộng ban đầu rà soát **28 hạng mục kỹ thuật**; sau khi hoàn tất vá **9 hạng mục** (`2 CRITICAL`, `4 HIGH`, `3 MEDIUM`), hiện trạng còn lại **19 hạng mục đang mở**: **0 `CRITICAL` (2 đã khắc phục)**, **8 `HIGH` (4 đã khắc phục)**, **6 `MEDIUM` (3 đã khắc phục)** và **5 `LOW`**.
 
 ---
 
@@ -371,23 +370,13 @@ Tổng cộng ban đầu phát hiện **26 lỗi và vấn đề kỹ thuật**,
 - **Ảnh hưởng đến hệ thống:** Sai lệch tồn kho và mất cấu hình thanh toán nếu bật MoMo lên vận hành thật.
 - **Hướng khắc phục cụ thể:** Chuyển lưu trữ cấu hình MoMo vào bảng `store_payment_configs` (bổ sung enum `MOMO` vào `PaymentProvider`, `PaymentMethod`, `PaymentConfigProvider`), kiểm tra cấu hình trước khi tạo `Order`, bổ sung đối soát `amount` và áp dụng mẫu `updateMany({ where: { id: payment.id, status: 'PENDING' } })` + `idempotencyKey` giống hệt `PosPayosService:L698-L719`.
 
-#### `MOB-02` — Rò rỉ dữ liệu Giá vốn và Lịch sử quét giữa các ca làm việc khi Đăng xuất trên Mobile App
-- **Tên file & Đường dẫn:** [App.tsx](../../App%20mobile/App.tsx#L713-L724), [storage.ts](../../App%20mobile/src/services/storage.ts#L94-L102)
-- **Dòng code liên quan:** `App.tsx:L713-L724, L1024-L1032`, `storage.ts:L94-L102`
-- **Mô tả vấn đề:** Hàm `handleLogout()` không xóa các biến state nhạy cảm trong bộ nhớ (`proposals` chứa `unitCost`/`estimatedCost`, `storeAlerts`, `scanHistory`, `lastScannedItem`, `proposalsModalVisible`, `aiNotifPopup`), và `storage.clearAllAuth()` giữ nguyên `STORAGE_KEYS.SCAN_HISTORY`. Ngoài ra `RestockProposalsModal` không có điều kiện chặn `user?.role === 'SHOP_OWNER'`.
-- **Nguyên nhân:** Dọn dẹp trạng thái phiên đăng xuất chưa đầy đủ trên thiết bị dùng chung tại cửa hàng.
-- **Mức độ nghiêm trọng:** **HIGH**
-- **Ảnh hưởng đến hệ thống:** Nhân viên kho đăng nhập vào cùng chiếc điện thoại quét mã sau ca của Chủ shop vẫn nhìn thấy lịch sử quét và có thể thấy dữ liệu đề xuất nhập hàng kèm giá vốn còn lưu trong state.
-- **Hướng khắc phục cụ thể:** Reset toàn bộ state dữ liệu cửa hàng trong `handleLogout()`, bổ sung `STORAGE_KEYS.SCAN_HISTORY` vào `clearAllAuth()`, và bọc `user?.role === 'SHOP_OWNER'` quanh `RestockProposalsModal`.
+#### `MOB-02` — [ĐÃ KHẮC PHỤC] Rò rỉ dữ liệu Giá vốn và Lịch sử quét giữa các ca làm việc khi Đăng xuất trên Mobile App
+- **Tên file & Đường dẫn:** [App.tsx](../../App%20mobile/App.tsx#L737-L768), [App.tsx](../../App%20mobile/App.tsx#L1068-L1075), [storage.ts](../../App%20mobile/src/services/storage.ts#L94-L103)
+- **Trạng thái xác minh:** **ĐÃ KHẮC PHỤC (`14/12/2026`)** — `handleLogout()` đã xóa toàn bộ state dữ liệu cửa hàng (`proposals`, `storeAlerts`, `scanHistory`, `lastScannedItem`, `proposalsModalVisible`, `aiNotifPopup`, `seenNotificationIdsRef`, `hasInitialSyncRef`), `storage.clearAllAuth()` đã xóa `STORAGE_KEYS.SCAN_HISTORY`, và `RestockProposalsModal` đã bọc điều kiện `user?.role === 'SHOP_OWNER'`. `npx tsc --noEmit` PASS 0 lỗi.
 
-#### `MOB-03` — Không thu hồi Refresh Token trên Server và không gỡ Expo Push Token khi Logout khỏi Mobile App
-- **Tên file & Đường dẫn:** [App.tsx](../../App%20mobile/App.tsx#L713-L724), [notification.routes.ts](../src/modules/notifications/notification.routes.ts#L17)
-- **Dòng code liên quan:** `App.tsx:L713-L724`, `notification.routes.ts:L17`, `autonomous-restock.service.ts:L201-L205`
-- **Mô tả vấn đề:** Khi bấm Đăng xuất trên Mobile App, ứng dụng không gọi `POST /api/v1/auth/logout` và Backend cũng chưa có endpoint `DELETE /api/v1/notifications/push-token` để gỡ token thiết bị khỏi tài khoản `SHOP_OWNER`.
-- **Nguyên nhân:** Thiếu luồng hủy liên kết thiết bị khi kết thúc phiên di động.
-- **Mức độ nghiêm trọng:** **HIGH**
-- **Ảnh hưởng đến hệ thống:** Điện thoại đã đăng xuất khỏi tài khoản Chủ shop (hoặc đã chuyển sang đăng nhập tài khoản Nhân viên kho) **vẫn tiếp tục nhận thông báo Push của Chủ shop** từ hệ thống, bao gồm thông báo `PRICE_ANOMALY` và `Pilot AI: Đề xuất nhập... (~giá vốn)` làm lộ trực tiếp chi phí nhập hàng trên màn hình khóa.
-- **Hướng khắc phục cụ thể:** Bổ sung endpoint `DELETE /api/v1/notifications/push-token` (và tự động chuyển quyền sở hữu `expoPushToken` sang user mới khi đăng ký trùng thiết bị), đồng thời gọi cả hủy push token lẫn `/auth/logout` trong `handleLogout()`.
+#### `MOB-03` — [ĐÃ KHẮC PHỤC] Không thu hồi Refresh Token trên Server và không gỡ Expo Push Token khi Logout khỏi Mobile App
+- **Tên file & Đường dẫn:** [App.tsx](../../App%20mobile/App.tsx#L737-L747), [notification.routes.ts](../src/modules/notifications/notification.routes.ts), [push-notification.service.ts](../src/common/services/push-notification.service.ts)
+- **Trạng thái xác minh:** **ĐÃ KHẮC PHỤC (`14/12/2026`)** — Backend đã bổ sung `DELETE /api/v1/notifications/push-token` và `PushNotificationService.unregisterToken`; `handleLogout()` trên Mobile gọi đồng thời `api.unregisterPushToken` và `api.logout` để thu hồi phiên trên Server. Backend lint/typecheck/build + notification tests (9/9 PASS) và Mobile `tsc --noEmit` đều PASS.
 
 #### `MOB-04` — Lưu trữ Access Token và Refresh Token 7 ngày không mã hóa trong `AsyncStorage`
 - **Tên file & Đường dẫn:** [storage.ts](../../App%20mobile/src/services/storage.ts#L15-L37)
@@ -399,7 +388,7 @@ Tổng cộng ban đầu phát hiện **26 lỗi và vấn đề kỹ thuật**,
 - **Hướng khắc phục cụ thể:** Chuyển lưu trữ `AUTH_TOKEN` và `REFRESH_TOKEN` sang `expo-secure-store`.
 
 #### `MOB-05` — [ĐÃ KHẮC PHỤC] Nút "Quét mã QR trên màn hình POS Web" bên trong App Mobile xung đột với QR mở Expo
-- **Tên file & Đường dẫn:** [PairingModal.tsx](../../App%20mobile/src/components/PairingModal.tsx#L202-L212)
+- **Tên file & Đường dẫn:** [PairingModal.tsx](../../App%20mobile/src/components/PairingModal.tsx#L180-L209)
 - **Trạng thái xác minh:** **ĐÃ KHẮC PHỤC (`14/12/2026`)** — Đã gỡ bỏ nút *"Quét mã QR trên màn hình POS Web"* thừa trong `PairingModal.tsx`, giữ luồng tự động ghép nối theo tài khoản và ô nhập 6 ký tự dự phòng. `npx tsc --noEmit` PASS 0 lỗi.
 
 #### `OPS-02` — Thiếu tệp `frontend/.dockerignore` làm lộ `.env` máy build và chép cả `node_modules`/`.git` vào Docker context
@@ -474,50 +463,29 @@ Tổng cộng ban đầu phát hiện **26 lỗi và vấn đề kỹ thuật**,
 - **Ảnh hưởng đến hệ thống:** Làm phình nhanh dung lượng MySQL buffer pool và kích thước file dump sao lưu, tăng bộ nhớ RAM của Node.js khi đọc/ghi `Buffer` qua Prisma.
 - **Hướng khắc phục cụ thể:** Bổ sung `@relation(fields: [ticketId], references: [id], onDelete: Cascade)` và về trung hạn chuyển sang lưu trên volume riêng / S3 / Cloudinary private signed URL.
 
-#### `FE-01` — Lỗi giao diện `StaffPage.jsx`: Thanh tiêu đề Sticky bán trong suốt gây đè chữ, Nút AI nổi che công tắc và KPI cộng trên trang hiện tại
-- **Tên file & Đường dẫn:** [StaffPage.jsx](../../frontend/src/pages/owner/StaffPage.jsx#L433-L435) và [StaffPage.jsx](../../frontend/src/pages/owner/StaffPage.jsx#L983-L1001)
-- **Dòng code liên quan:** `StaffPage.jsx:L433-L435, L983, L985`
-- **Mô tả vấn đề:**
-  1. Dòng 985 dùng `bg-slate-50/50 sticky top-0 z-10` (độ đục chỉ 50%), khiến khi cuộn khung `"Hồ sơ & Chỉnh sửa"` các badge bên dưới bị nhìn xuyên qua chữ tiêu đề.
-  2. Khung chi tiết bên phải sát mép phải dưới màn hình bị nút nổi `"Hỏi Trợ lý AI"` (`AIChatBox.jsx`, `fixed bottom-5 right-5 z-40`) đè lên khu vực công tắc `"Cho phép đăng nhập"` và nút Lưu.
-  3. 2 thẻ KPI đầu trang (`Đơn hoàn thành`, `Tổng doanh số`) cộng dồn trên mảng `staffList` của trang phân trang hiện tại (`limit = 50`), sẽ tính thiếu nếu cửa hàng có trên 50 nhân sự.
-- **Nguyên nhân:** Sử dụng lớp màu có alpha `/50` cho phần tử `sticky` và chưa tính khoảng chừa cho FAB Trợ lý AI ở góc dưới phải.
-- **Mức độ nghiêm trọng:** **MEDIUM**
-- **Ảnh hưởng đến hệ thống:** Gây lỗi hiển thị trực quan thấy rõ ngay khi demo màn hình Quản lý nhân viên và khó bấm nút ở cuối panel.
-- **Hướng khắc phục cụ thể:** Đổi `bg-slate-50/50` thành nền đặc `bg-slate-50` (hoặc `bg-white`), tăng khoảng đệm đáy / rút ngắn `lg:max-h-[calc(100vh-11rem)]` cho cột phải, và trả tổng KPI toàn cửa hàng từ API `GET /api/v1/users`.
+#### `FE-01` — [ĐÃ KHẮC PHỤC] Lỗi giao diện `StaffPage.jsx`: Thanh tiêu đề Sticky bán trong suốt gây đè chữ, Nút AI nổi che công tắc và KPI cộng trên trang hiện tại
+- **Tên file & Đường dẫn:** [StaffPage.jsx](../../frontend/src/pages/owner/StaffPage.jsx#L449-L455), [StaffPage.jsx](../../frontend/src/pages/owner/StaffPage.jsx#L996-L1005), [staffService.js](../../frontend/src/services/staffService.js), [user.service.ts](../src/modules/users/user.service.ts)
+- **Trạng thái xác minh:** **ĐÃ KHẮC PHỤC (`14/12/2026`)** — Đã đổi nền header sticky sang `bg-slate-50` (`L1000`), điều chỉnh chiều cao + khoảng đệm đáy `lg:max-h-[calc(100vh-11.5rem)] mb-24` (`L998`) để tránh nút nổi AI che công tắc, và trả tổng `storeSummary` toàn cửa hàng từ Backend. `oxlint` & `vite build` PASS.
 
 #### `MOB-06` — `api.testConnection()` trên Mobile gọi Endpoint không tồn tại `/api/v1/auth/health` (404) nhưng vẫn báo "Kết nối thành công"
-- **Tên file & Đường dẫn:** [api.ts](../../App%20mobile/src/services/api.ts#L36-L52), [SettingsModal.tsx](../../App%20mobile/src/components/SettingsModal.tsx#L68-L82)
-- **Dòng code liên quan:** `App mobile/src/services/api.ts:L41-L48`, `SettingsModal.tsx:L72, L158-L167`
+- **Tên file & Đường dẫn:** [api.ts](../../App%20mobile/src/services/api.ts#L36-L52), [SettingsModal.tsx](../../App%20mobile/src/components/SettingsModal.tsx#L68-L75)
+- **Dòng code liên quan:** `App mobile/src/services/api.ts:L41-L48`, `SettingsModal.tsx:L68-L72, L162`
 - **Mô tả vấn đề:** Hàm `testConnection` gọi `GET ${cleanUrl}/auth/health` — endpoint này **không tồn tại trên Backend** (trả về HTTP `404`), nhưng dòng 48 viết `return res.status < 500;` nên `404 < 500` trả về `true` (*"Kết nối thành công"* giả!). Đồng thời `SettingsModal.tsx` khóa cứng `editable={false}` vào `"https://taphoasandg.com/api/v1"` và `sanitizeBaseUrl` (`api.ts:L22-L24`) ép `http://10.x.x.x` / `http://172.x.x.x` thành `https://`, làm không thể trỏ sang máy chủ LAN khi test nội bộ.
 - **Nguyên nhân:** Gọi sai đường dẫn healthcheck (đúng là `/api/v1/health/ready`) và đánh giá thành công bằng `< 500` thay vì `res.ok`.
 - **Mức độ nghiêm trọng:** **MEDIUM**
 - **Ảnh hưởng đến hệ thống:** Dù trỏ vào bất kỳ web tĩnh nào trả trang 404, nút *"Kiểm tra kết nối"* vẫn báo xanh *"Kết nối thành công"*, làm mất hoàn toàn tác dụng chẩn đoán mạng.
 - **Hướng khắc phục cụ thể:** Đổi URL kiểm tra thành `${cleanUrl}/health/ready` và kiểm tra `res.ok` kèm JSON `status === 'READY'`.
 
-#### `MOB-08` — Nút Xác nhận Cảnh báo (`Acknowledge`) của Nhân viên kho trên Mobile App là Dead Code & Kiểm tra phiên gọi sai Endpoint
-- **Tên file & Đường dẫn:** [AlertsScreen.tsx](../../App%20mobile/src/components/AlertsScreen.tsx#L118-L125) và [AlertsScreen.tsx](../../App%20mobile/src/components/AlertsScreen.tsx#L239-L291), [api.ts](../../App%20mobile/src/services/api.ts#L228-L245)
-- **Dòng code liên quan:** `AlertsScreen.tsx:L118-L125, L273-L290`, `api.ts:L231`
-- **Mô tả vấn đề:** `AlertsScreen.tsx` định nghĩa sẵn prop `onAcknowledge` và hàm `handleAck` (`L118`), nhưng phần JSX bên dưới (`L239-L290`) hoàn toàn không hiển thị huy hiệu `ACKNOWLEDGED` và không render nút bấm nào gọi `handleAck`! Khi nhân viên kho (`canResolve = false`) mở tab Cảnh báo trên điện thoại, họ không có bất kỳ nút thao tác nào dù Backend đã xây riêng luồng `POST /alerts/:id/acknowledge` để nhân viên báo cáo cho chủ shop. Ngoài ra `api.checkSession` gọi `GET /scanner/sessions` (chỉ lọc theo `userId` hiện tại) thay vì `GET /scanner/sessions/${code}`.
-- **Nguyên nhân:** Thiếu gắn nút JSX cho `handleAck` sau khi hoàn thành hàm xử lý logic.
-- **Mức độ nghiêm trọng:** **MEDIUM**
-- **Ảnh hưởng đến hệ thống:** Làm đứt gãy luồng phối hợp Nhân viên xác nhận cảnh báo trên điện thoại → Chủ shop nhận Push `ALERT_ACK`.
-- **Hướng khắc phục cụ thể:** Render huy hiệu *"Đã tiếp nhận"* khi `status === 'ACKNOWLEDGED'` và hiển thị nút *"Báo đã kiểm tra"* gọi `handleAck(alert)` khi `status === 'OPEN'`.
+#### `MOB-08` — [ĐÃ KHẮC PHỤC] Nút Xác nhận Cảnh báo (`Acknowledge`) của Nhân viên kho trên Mobile App là Dead Code & Kiểm tra phiên gọi sai Endpoint
+- **Tên file & Đường dẫn:** [AlertsScreen.tsx](../../App%20mobile/src/components/AlertsScreen.tsx#L118-L125)
+- **Trạng thái xác minh:** **ĐÃ KHẮC PHỤC (`14/12/2026`)** — `AlertsScreen.tsx` đã render huy hiệu *"Đã tiếp nhận"* (`ACKNOWLEDGED`) và nút *"Báo đã kiểm tra"* gọi `handleAck` khi cảnh báo ở trạng thái `OPEN`. `npx tsc --noEmit` PASS.
 
-#### `MOB-09` — Bất đồng bộ chữ Hoa/Thường trong Payload Push Notification, Nút "Gửi thông báo kiểm tra" lỗi 403 cho Nhân viên & Polling 8 giây gây ghi DB liên tục
-- **Tên file & Đường dẫn:** [App.tsx](../../App%20mobile/App.tsx#L260-L275), [alert.service.ts](../src/modules/alerts/alert.service.ts#L505), [SettingsModal.tsx](../../App%20mobile/src/components/SettingsModal.tsx#L225-L241), [notification.service.ts](../src/modules/notifications/notification.service.ts#L168-L171)
-- **Dòng code liên quan:** `App.tsx:L264, L295`, `alert.service.ts:L505, L775`, `SettingsModal.tsx:L227`
-- **Mô tả vấn đề:**
-  1. Backend gửi Push với `data.type = 'STOCK_ALERT'` và `'ALERT_ACK'` (chữ IN HOA), nhưng listener bấm thông báo ở `App.tsx:L264` chỉ so sánh chữ thường (`type === 'stock_alert'` / `'low_stock'`), khiến bấm vào thông báo Push không tự chuyển sang tab Cảnh báo.
-  2. Nút *"Gửi thông báo kiểm tra"* trong `SettingsModal.tsx` hiển thị cho cả `WAREHOUSE_STAFF`, nhưng `POST /notifications/test-push` yêu cầu `requireRole(Role.SHOP_OWNER)` nên nhân viên bấm luôn bị lỗi `403`.
-  3. Mobile App polling `GET /api/v1/notifications` mỗi **8 giây**; mỗi lần gọi đều kích hoạt `syncRealNotifications()` thực hiện hàng chục câu truy vấn `findMany`/`findFirst`/`create` trên MySQL.
-- **Nguyên nhân:** Chưa chuẩn hóa hằng số `notification.data.type` giữa BE và Mobile; gộp logic đồng bộ ghi DB vào bên trong một API `GET` được polling dày đặc.
-- **Mức độ nghiêm trọng:** **MEDIUM**
-- **Ảnh hưởng đến hệ thống:** Trải nghiệm chạm thông báo trên điện thoại không điều hướng đúng; tạo tải truy vấn thừa hàng trăm query/phút lên MySQL cho mỗi thiết bị mở app.
-- **Hướng khắc phục cụ thể:** Chuẩn hóa `.toLowerCase()` khi đọc `data.type` trong `App.tsx`; ẩn nút Test Push với `WAREHOUSE_STAFF`; tăng chu kỳ polling lên 30–45s hoặc throttle `syncRealNotifications` theo cache TTL 30s cho mỗi `(storeId, userId)`.
+#### `MOB-09` — [ĐÃ KHẮC PHỤC] Bất đồng bộ chữ Hoa/Thường trong Payload Push Notification, Nút "Gửi thông báo kiểm tra" lỗi 403 cho Nhân viên & Polling 8 giây gây ghi DB liên tục
+- **Tên file & Đường dẫn:** [App.tsx](../../App%20mobile/App.tsx#L261), [SettingsModal.tsx](../../App%20mobile/src/components/SettingsModal.tsx#L220), [notification.service.ts](../src/modules/notifications/notification.service.ts#L18-L178)
+- **Trạng thái xác minh:** **ĐÃ KHẮC PHỤC (`14/12/2026`)** — Đã chuẩn hóa `.toLowerCase()` khi đọc `data.type` trong `App.tsx`, ẩn khối Test Push với `WAREHOUSE_STAFF` (`user?.role === 'SHOP_OWNER'`), và bổ sung `SYNC_THROTTLE_MS = 30_000` (30 giây) cho `syncRealNotifications` trong `notification.service.ts`. Backend tests & Mobile `tsc --noEmit` PASS.
 
-#### `FE-03` — 12 Tệp Monolithic ("God Components") vượt 1.100 – 4.950 dòng và 6 Tệp Dead Code chưa dọn dẹp
-- **Tên file & Đường dẫn:** [OrdersPage.jsx](../../frontend/src/pages/owner/OrdersPage.jsx) (4.951 dòng), [PosPage.jsx](../../frontend/src/pages/staff/PosPage.jsx) (3.252 dòng), [ProductsPage.jsx](../../frontend/src/pages/shared/ProductsPage.jsx) (2.704 dòng), [api.js](../../frontend/src/api.js), [CategoriesPage.jsx](../../frontend/src/pages/shared/CategoriesPage.jsx), [gemini.service.ts](../src/modules/assistant/gemini.service.ts)
+#### `FE-03` — 14 Tệp Monolithic ("God Components") vượt 1.100 – 4.986 dòng và 6 Tệp Dead Code chưa dọn dẹp
+- **Tên file & Đường dẫn:** [OrdersPage.jsx](../../frontend/src/pages/owner/OrdersPage.jsx) (4.986 dòng), [PosPage.jsx](../../frontend/src/pages/staff/PosPage.jsx) (3.252 dòng), [ProductsPage.jsx](../../frontend/src/pages/shared/ProductsPage.jsx) (2.704 dòng), [api.js](../../frontend/src/api.js), [CategoriesPage.jsx](../../frontend/src/pages/shared/CategoriesPage.jsx), [gemini.service.ts](../src/modules/assistant/gemini.service.ts)
 - **Dòng code liên quan:** Toàn tệp
 - **Mô tả vấn đề:** Nhiều màn hình lớn gom toàn bộ sub-modals, logic định dạng, in ấn, bộ lọc và state vào một tệp duy nhất; đồng thời còn 5 tệp Frontend và 1 tệp Backend hoàn toàn không được tham chiếu (`api.js`, `CategoriesPage.jsx`, `AISourceBadge.jsx`, `RoleGuard.jsx`, `StaffManagementModal.jsx`, `gemini.service.ts`) cùng hàm `analyticsService.getAuditLogs` gọi nhầm `/admin/audit-logs` trong một service dành cho Chủ shop.
 - **Nguyên nhân:** Phát triển tính năng nhanh tại chỗ qua nhiều vòng lặp mà chưa tách sub-components và dọn tệp cũ.
@@ -569,8 +537,8 @@ Tổng cộng ban đầu phát hiện **26 lỗi và vấn đề kỹ thuật**,
 - **Hướng khắc phục cụ thể:** Giữ nguyên chuỗi mật khẩu gốc trong `LoginModal.tsx`, chỉnh màu chữ phụ về `#475569`/`#1E293B` và thêm nút bật/tắt đèn Flash trên `Header.tsx` hoặc `ScannerOverlay.tsx`.
 
 #### `MOB-11` — Cấu hình `app.json` xin thừa quyền `RECORD_AUDIO`, lặp quyền `CAMERA`, thiếu plugin `expo-notifications` và sai nhãn SDK
-- **Tên file & Đường dẫn:** [app.json](../../App%20mobile/app.json#L25-L41), [SettingsModal.tsx](../../App%20mobile/src/components/SettingsModal.tsx#L249)
-- **Dòng code liên quan:** `app.json:L25-L30, L33-L41`, `SettingsModal.tsx:L249`
+- **Tên file & Đường dẫn:** [app.json](../../App%20mobile/app.json#L25-L41), [SettingsModal.tsx](../../App%20mobile/src/components/SettingsModal.tsx#L251)
+- **Dòng code liên quan:** `app.json:L25-L30, L33-L41`, `SettingsModal.tsx:L251`
 - **Mô tả vấn đề:** Mảng `android.permissions` khai báo cả `"CAMERA"` lẫn `"android.permission.CAMERA"` và xin thêm `"android.permission.RECORD_AUDIO"` dù ứng dụng quét mã không thu âm; mảng `plugins` thiếu `"expo-notifications"`; footer `SettingsModal.tsx:L249` hiển thị `"Expo SDK 57"` trong khi `package.json` chạy Expo SDK `55`.
 - **Nguyên nhân:** Quyền mặc định do `expo-camera` (chế độ quay video) sinh ra chưa tắt `recordAudioAndroid: false`.
 - **Mức độ nghiêm trọng:** **LOW**
@@ -611,14 +579,14 @@ Dựa trên đối chiếu giữa Backend API, Database Schema và Giao diện W
 | STT | Cặp thành phần đối chiếu | Chi tiết mâu thuẫn / Chưa đồng nhất | Bằng chứng tệp & dòng code |
 |---|---|---|---|
 | 1 | **Frontend Nginx ↔ Backend Local Upload** | *(Đã khắc phục `OPS-01`)* Backend sinh URL ảnh `/api/v1/upload/files/*.jpg`; `frontend/nginx.conf` đã đổi sang `location ^~ /api/` để không bị regex static chặn 404. | `upload.service.ts:L64` ↔ `frontend/nginx.conf:L19` |
-| 2 | **Web POS QR ↔ Mobile In-App QR Scanner** | QR trên Web POS chỉ chứa link `exp://...` mở Expo Go (không chứa mã phiên 6 ký tự), nhưng `PairingModal.tsx` trong App Mobile lại có nút hướng dẫn quét QR đó để lấy mã phiên và bị `App.tsx` từ chối. | `PosPage.jsx:L2569` ↔ `PairingModal.tsx:L210` & `App.tsx:L469` |
+| 2 | **Web POS QR ↔ Mobile In-App QR Scanner** | *(Đã khắc phục `MOB-05`)* Đã gỡ bỏ nút *"Quét mã QR trên màn hình POS Web"* thừa trong `PairingModal.tsx`; Mobile ghép nối tự động theo tài khoản hoặc nhập mã 6 ký tự. | `PosPage.jsx` ↔ `PairingModal.tsx:L180-L209` |
 | 3 | **Backend `/scanner/pair` ↔ Hệ thống RBAC** | *(Đã khắc phục `SEC-01`)* `/scanner/pair` đã được đưa vào sau `authMiddleware`, bắt buộc khớp `session.userId === caller.userId` và không còn phát hành JWT mới. | `sensitive-fields.ts:L85` ↔ `scanner.controller.ts:L86-L139` |
 | 4 | **PayOS Architecture ↔ MoMo Architecture** | PayOS lưu khóa mã hóa trong bảng MySQL `store_payment_configs` và gạch nợ nguyên tử có `idempotencyKey`; MoMo lại lưu vào file JSON cục bộ `data/momo-wallet-configs.json`, mượn tạm enum `PaymentProvider.PAYOS` trong DB và thiếu khóa chống trừ kho kép. | `pos-payos.service.ts:L42, L698` ↔ `pos-momo.service.ts:L196, L429, L542` |
 | 5 | **`auth.service.ts` ↔ `auth.controller.ts`** | Khi quên mật khẩu bằng SĐT, Service gửi OTP vào Gmail, Frontend báo mở Gmail, nhưng Controller JSON response vẫn trả `message` báo đã gửi về số điện thoại. | `auth.service.ts:L686` ↔ `auth.controller.ts:L128-L130` |
 | 6 | **`env.ts` ↔ `.env.example` ↔ `docker-compose.yml`** | Lệch model AI mặc định (`gemini-3.5-flash` vs `gemini-2.5-flash`; `inkling-2-mini` vs `mistral-large`), lệch `AI_PROVIDER` (`gemini` vs `openai`), lệch `TENANT_ROOT_DOMAIN` (3 giá trị khác nhau), lệch cổng `CORS_ORIGIN` (`3000` vs `5173`). | `env.ts:L101, L133-L138` ↔ `.env.example:L9-L49` ↔ `docker-compose.yml:L54` |
 | 7 | **Backend CI ↔ Production Docker Compose** | CI kiểm thử trên `mysql:8.4`, Production chạy `mysql:8.0`; Backend dùng Node `24`, Frontend Dockerfile dùng Node `22`. | `backend-ci.yml:L16` ↔ `docker-compose.yml:L17` & `frontend/Dockerfile:L2` |
-| 8 | **Prisma Schema ↔ Local MySQL ↔ Design SQL** | `schema.prisma` có 38 bảng (21 migrations), MySQL local mới ở migration 20 (thiếu `maxCostMarkupPct`), còn file SQL thiết kế trong `prisma/` chỉ dừng ở 30 bảng. | `schema.prisma` ↔ Local MySQL ↔ `StockPilot_MySQL8_Target_v1.2_Complete_Design.sql` |
-| 9 | **Mobile Health & Push ↔ Backend Endpoints** | Mobile gọi `/api/v1/auth/health` (không tồn tại, 404), so sánh `data.type` chữ thường trong khi Backend bắn chữ HOA (`STOCK_ALERT`, `ALERT_ACK`), và hiện nút Test Push cho Staff dù Backend khóa `SHOP_OWNER`. | `App mobile/src/services/api.ts:L41` & `App.tsx:L264` ↔ `app.ts:L207` & `alert.service.ts:L505` |
+| 8 | **Prisma Schema ↔ Local MySQL ↔ Design SQL** | `schema.prisma` có 38 bảng (21 migrations), **MySQL local đã đồng bộ 21/21 migrations (`DB-01` đã sửa)**; chỉ còn file SQL thiết kế trong `prisma/` dừng ở 30 bảng (`DB-04`). | `schema.prisma` ↔ Local MySQL (21/21) ↔ `StockPilot_MySQL8_Target_v1.2_Complete_Design.sql` |
+| 9 | **Mobile Health & Push ↔ Backend Endpoints** | *(Đã sửa `data.type` & ẩn nút Test Push với Staff — `MOB-09`)*; chỉ còn Mobile gọi `/api/v1/auth/health` (404, `MOB-06`). | `App mobile/src/services/api.ts:L41` & `App.tsx:L261` ↔ `app.ts:L207` |
 | 10 | **Route Alias Kép & Quy ước Đặt tên Role** | Backend mount trùng nhiều cặp đường dẫn (`/pricing` & `/recommendations`, `/historical-sales` & `/import/historical-sales`, `/store-payment-config` & `/store/payment-config`); Backend dùng enum `SHOP_OWNER` còn Frontend chuẩn hóa thành `'store_owner'`. | `app.ts:L258-L270` ↔ `permissions.config.js:L6-L18` |
 
 ---
@@ -629,17 +597,17 @@ Dựa trên đối chiếu giữa Backend API, Database Schema và Giao diện W
 1. ~~**Vá lỗ hổng `/api/v1/scanner/pair` (`SEC-01`):**~~ **ĐÃ XONG (14/12/2026)** — Bắt buộc `authMiddleware`, ràng buộc `userId`, loại bỏ cấp phát JWT mới, dùng `crypto.randomInt`, gắn `authLimiter` và thêm 4 test hồi quy PASS.
 2. ~~**Sửa `frontend/nginx.conf` (`OPS-01`):**~~ **ĐÃ XONG (14/12/2026)** — Đã chuyển sang `location ^~ /api/`.
 3. **Siết chặt CORS Production (`SEC-02`):** Gỡ `.vercel.app`, `startsWith('http://localhost')` và `startsWith('http://127.0.0.1')` khỏi nhánh `NODE_ENV === 'production'` trong `backend/src/app.ts`.
-4. **Đồng bộ Migration #21 trên MySQL Local (`DB-01`):** Chạy `npx prisma migrate deploy` trên `stockpilot` và `stockpilot_test` để toàn bộ 77/77 bộ test (kể cả 14 bộ test MySQL thực) đều xanh 100%.
-5. **Sửa lỗi lộ dữ liệu/push khi Logout Mobile & lỗi UI `StaffPage.jsx` (`MOB-02`, `MOB-03`, `FE-01`):** Xóa toàn bộ state/history + hủy push token + gọi `/auth/logout` khi đăng xuất Mobile; đổi header sticky `StaffPage.jsx` sang `bg-slate-50` không xuyên thấu và tránh nút AI đè khu vực cuối form.
+4. ~~**Đồng bộ Migration #21 trên MySQL Local (`DB-01`):**~~ **ĐÃ XONG (14/12/2026)** — Đã chạy `npx prisma migrate deploy` trên `stockpilot` & `stockpilot_test` (77/77 bộ test Backend PASS).
+5. ~~**Sửa lỗi lộ dữ liệu/push khi Logout Mobile & lỗi UI `StaffPage.jsx` (`MOB-02`, `MOB-03`, `FE-01`):**~~ **ĐÃ XONG (14/12/2026)** — Đã xóa state/history + gỡ push token + gọi `/auth/logout` khi đăng xuất Mobile; sửa header sticky `StaffPage.jsx`, tránh nút AI và bổ sung `storeSummary`.
 
 ### Ưu tiên P1 — Ổn định Triển khai, Cấu hình & Toàn vẹn Dữ liệu (Ngắn hạn 1–3 ngày)
 6. **Khóa cổng CI/CD & Thứ tự `deploy.sh` (`OPS-04`, `OPS-05`, `OPS-02`):** Tạo `frontend/.dockerignore`; thêm `frontend-ci.yml`; buộc `deploy-vps.yml` chỉ chạy sau khi CI xanh; trong `deploy.sh` thực hiện backup DB tự động → chạy `prisma migrate deploy` → khởi chạy container mới → kiểm tra `/api/v1/health/ready`.
 7. **Chuẩn hóa `.env.example`, default AI Model & `backup-db.js` (`OPS-07`, `OPS-08`, `OPS-09`):** Sửa default `GEMINI_MODEL` về `gemini-2.5-flash`, sửa placeholder `.env.example` để `npm run dev` chạy được ngay từ đầu, và dùng biến môi trường `MYSQL_PWD` thay cho `-p${password}` trong script backup.
 8. **Chống Race Condition cho `AutonomousRestockService` & Bổ sung 3 Index DB (`BE-01`, `DB-02`):** Khóa giao dịch + gắn `idempotency` khi duyệt phiếu nhập AI (hoặc tách bảng riêng) và thêm index cho `stock_items(storeId, barcode)`, `orders(storeId, status, fulfilledAt)`, `return_orders(storeId, createdAt)`.
-9. **Đồng bộ Mobile App (`MOB-04`, `MOB-05`, `MOB-06`, `MOB-08`, `MOB-09`):** Chuyển token sang `expo-secure-store`, sửa `testConnection` trỏ `/health/ready`, gỡ nút quét QR ghép nối xung đột, hiển thị nút `Acknowledge` cảnh báo cho nhân viên kho và chuẩn hóa chữ thường cho `notification.data.type`.
+9. **Hoàn thiện bảo mật & chẩn đoán Mobile App (`MOB-04`, `MOB-06`):** Chuyển token sang `expo-secure-store` và sửa `testConnection` trỏ `/health/ready` *(các mục `MOB-05`, `MOB-08`, `MOB-09` đã hoàn thành)*.
 
 ### Ưu tiên P2 — Hoàn thiện Tính năng Còn thiếu trên Web (Trung hạn 3–7 ngày)
-10. **Bổ sung UI Web cho Đề xuất Nhập kho Tự hành AI** (ngay trên `AlertsPage.jsx` hoặc `Topbar` Notification) và **hoàn thiện UI thực thi Kiểm kê kho (`Stock Takes`)** + Sửa/Xóa Danh mục để khai thác trọn vẹn các API Backend đã viết sẵn.
+10. **Hoàn thiện UI Web cho quy trình Kiểm kê kho (`Stock Takes`)** để khai thác trọn vẹn 5 API Backend đã viết sẵn *(các phần AutonomousRestock trên Web và Sửa/Xóa Danh mục giữ nguyên phạm vi không đưa lên Web như đã chốt tại Mục D)*.
 11. **Quyết định dứt khoát với module MoMo (`BE-02`):** Nếu đưa vào phạm vi bàn giao thì nâng cấp lưu DB + khóa gạch nợ nguyên tử như PayOS; nếu chưa bàn giao ở phiên bản này thì tắt/chặn các route `/pos/momo/*` bằng feature flag để không mở endpoint bán thành phẩm trên Production.
 
 ### Ưu tiên P3 — Cải thiện Kiến trúc Dài hạn & Khả năng Bảo trì
@@ -654,12 +622,12 @@ Dựa trên đối chiếu giữa Backend API, Database Schema và Giao diện W
 **Cơ sở bằng chứng cho kết luận đánh giá:**
 
 1. **Vì sao dự án vượt xa mức *Trung bình / Kém* (Nền tảng kiến trúc & nghiệp vụ lõi rất vững):**
-   - Quy mô hệ thống lớn và thực chất (~**126.500 dòng mã nguồn** trên 3 nền tảng Web, Backend, Mobile), giải quyết trọn vẹn bài toán thực tế của cửa hàng bán lẻ Việt Nam từ POS, VietQR PayOS đa cửa hàng có đối soát HMAC-SHA256, sổ cái kho khóa bi quan `FOR UPDATE` + `Idempotency`, trả hàng hoàn tiền phân bổ chiết khấu chính xác từng đồng (`Decimal(15,2)` — 0 cột `Float`), nhập Excel 2 pha, sổ doanh thu thuế hộ kinh doanh theo múi giờ `+07:00`, Decision Engine v1, Pilot AI có fallback luật tĩnh cho đến trung tâm Quản trị & Bảo mật hệ thống (`AdminOps`).
-   - Kết quả chạy kiểm tra thực tế đạt chất lượng biên dịch rất cao: **Backend `lint`, `typecheck`, `build`, `prisma validate` đều PASS 100%**, **63/63 bộ unit & API integration tests (656/656 tests) PASS**, **Frontend `oxlint` và `vite build` PASS 100%**, **Mobile `tsc --noEmit` PASS 100%**, và toàn bộ 37 truy vấn Raw SQL đều được tham số hóa chống SQL Injection hoàn toàn.
+   - Quy mô hệ thống lớn và thực chất (~**126.900 dòng mã nguồn** trên 3 nền tảng Web, Backend, Mobile), giải quyết trọn vẹn bài toán thực tế của cửa hàng bán lẻ Việt Nam từ POS, VietQR PayOS đa cửa hàng có đối soát HMAC-SHA256, sổ cái kho khóa bi quan `FOR UPDATE` + `Idempotency`, trả hàng hoàn tiền phân bổ chiết khấu chính xác từng đồng (`Decimal(15,2)` — 0 cột `Float`), nhập Excel 2 pha, sổ doanh thu thuế hộ kinh doanh theo múi giờ `+07:00`, Decision Engine v1, Pilot AI có fallback luật tĩnh cho đến trung tâm Quản trị & Bảo mật hệ thống (`AdminOps`).
+   - Kết quả chạy kiểm tra thực tế đạt chất lượng biên dịch rất cao: **Backend `lint`, `typecheck`, `build`, `prisma validate`, `prisma migrate status` đều PASS 100%**, **63/63 bộ unit & API integration tests (656/656 tests) + 14/14 bộ MySQL tests (78/78 tests) PASS**, **Frontend `oxlint` và `vite build` PASS 100%**, **Mobile `tsc --noEmit` PASS 100%**, và toàn bộ 37 truy vấn Raw SQL đều được tham số hóa chống SQL Injection hoàn toàn.
 
 2. **Điểm còn cần xử lý để đạt mức *Tốt* hoàn toàn:**
-   - **2 lỗi `CRITICAL` (`SEC-01` leo thang đặc quyền qua `/scanner/pair` và `OPS-01` Nginx chặn ảnh local `.jpg/.png/.gif`) đã được vá và kiểm chứng xong ngày `14/12/2026`.**
-   - Còn **10 vấn đề mức `HIGH`** cần hoàn thiện nốt: mở rộng quá mức CORS Production (`SEC-02`), chưa chạy migration thứ 21 trên MySQL local (`DB-01`), nguy cơ race condition ở `AutonomousRestockService` & `PosMomoService` (`BE-01`, `BE-02`), rò rỉ thông báo/state khi đăng xuất trên điện thoại dùng chung (`MOB-02`, `MOB-03`, `MOB-04`, `MOB-05`) và lỗ hổng quy trình CD/Backup (`OPS-02`, `OPS-04`, `OPS-05`, `OPS-07`, `OPS-09`).
+   - **9 hạng mục đã được vá và kiểm chứng xong ngày `14/12/2026`:** `SEC-01`, `OPS-01` (`CRITICAL`), `DB-01`, `MOB-02`, `MOB-03`, `MOB-05` (`HIGH`), `FE-01`, `MOB-08`, `MOB-09` (`MEDIUM`).
+   - Còn **8 vấn đề mức `HIGH`** cần hoàn thiện nốt: mở rộng quá mức CORS Production (`SEC-02`), nguy cơ race condition ở `AutonomousRestockService` & `PosMomoService` (`BE-01`, `BE-02`), lưu token plaintext trong `AsyncStorage` (`MOB-04`), và lỗ hổng quy trình CD/Backup (`OPS-02`, `OPS-04`, `OPS-05`, `OPS-07`/`OPS-09`).
 
 > [!TIP]
-> Hai điểm chặn `CRITICAL` nhất đã được đóng hoàn toàn. Chỉ cần xử lý tiếp nhóm **`HIGH`** còn lại (CORS Production, chạy migration #21 local, Mobile logout/push-token và cổng CI/CD + `deploy.sh`), hệ thống sẽ đạt chuẩn **TỐT** để bàn giao và vận hành ổn định trong thực tế.
+> Cả 2 điểm chặn `CRITICAL` cùng 7 lỗi lớn ở DB, Web và Mobile đã được đóng hoàn toàn. Chỉ cần xử lý tiếp 8 hạng mục **`HIGH`** còn lại (CORS Production, `expo-secure-store` và cổng CI/CD + `deploy.sh`), hệ thống sẽ đạt chuẩn **TỐT** để bàn giao và vận hành ổn định trong thực tế.

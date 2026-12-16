@@ -8,6 +8,7 @@ import { canViewFinancials } from '../../common/utils/role-access';
 import { logger } from '../../common/logger';
 import { classifyRisk } from '../decision-engine/risk-classification';
 import type { OverstockDetail } from '../decision-engine/risk-evaluator';
+import { ProductExpiryService } from '../products/product-expiry.service';
 
 export interface AlertEvaluationInput {
   storeId: number;
@@ -524,6 +525,8 @@ export class AlertService {
     },
     role?: Role
   ) {
+    await ProductExpiryService.syncStoreExpiryAlerts(storeId, { prisma: this.prisma });
+
     const hidePriceAnomaly = role !== undefined && !canViewFinancials(role);
     if (hidePriceAnomaly && query.type === 'PRICE_ANOMALY') {
       return {
@@ -583,6 +586,8 @@ export class AlertService {
   }
 
   async getStats(storeId: number, role?: Role) {
+    await ProductExpiryService.syncStoreExpiryAlerts(storeId, { prisma: this.prisma });
+
     const priceTypeFilter =
       role !== undefined && !canViewFinancials(role) ? { type: { not: 'PRICE_ANOMALY' as const } } : {};
     const [criticalCount, warningCount, infoCount, openCount, acknowledgedCount, resolvedCount, totalCount] =

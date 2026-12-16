@@ -8,6 +8,7 @@ import { addBusinessDays, businessDateKeyToDate, toBusinessDateKey } from '../..
 import { DailySalesSummaryService } from '../daily-sales-summary/daily-sales-summary.service';
 import { DecisionEngineService } from './decision-engine.service';
 import { HistoricalSalesService } from '../historical-sales/historical-sales.service';
+import { ProductExpiryService } from '../products/product-expiry.service';
 
 /** Snapshots older than this are pruned by the nightly job; active SKUs get a fresh one every night. */
 export const DECISION_SNAPSHOT_RETENTION_DAYS = 90;
@@ -56,6 +57,8 @@ export class DecisionJobsService {
     if (!outcome.acquired) {
       throw new ConflictError('DECISION_RECALCULATION_IN_PROGRESS');
     }
+
+    await ProductExpiryService.syncStoreExpiryAlerts(storeId, { prisma: this.prisma, force: true });
 
     logger.info('decision_recalculate_completed', {
       storeId,
@@ -163,6 +166,8 @@ export class DecisionJobsService {
         failedSkus += page.failedStockItemIds.length;
         afterId = page.nextCursor ?? undefined;
       } while (afterId !== undefined);
+
+      await ProductExpiryService.syncStoreExpiryAlerts(store.id, { prisma: this.prisma, force: true, now });
     }
 
     const expiredRecommendations = await this.expireOverdueRecommendations(now);

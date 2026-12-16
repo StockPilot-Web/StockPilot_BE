@@ -10,6 +10,7 @@ import { BusinessSyncService } from '../../common/services/business-sync.service
 import { HistoricalSalesService } from '../historical-sales/historical-sales.service';
 import { uploadImageBuffer } from '../upload/upload.service';
 import { logger } from '../../common/logger';
+import { ProductExpiryService } from './product-expiry.service';
 
 export class ProductService {
   async listProducts(storeId: number, query?: any) {
@@ -47,7 +48,7 @@ export class ProductService {
       : 'id';
     const sortOrder = query?.order === 'desc' ? 'desc' : 'asc';
 
-    const [items, total] = await Promise.all([
+    const [items, total, expiryMap] = await Promise.all([
       prisma.product.findMany({
         where,
         include: {
@@ -67,10 +68,16 @@ export class ProductService {
         take: limit,
       }),
       prisma.product.count({ where }),
+      ProductExpiryService.getStoreExpiryMap(storeId, prisma),
     ]);
 
+    const enrichedItems = items.map((item) => ({
+      ...item,
+      expiryDate: expiryMap[String(item.id)] ?? null,
+    }));
+
     return {
-      items,
+      items: enrichedItems,
       pagination: {
         page,
         limit,
@@ -101,7 +108,11 @@ export class ProductService {
       throw new NotFoundError('Không tìm thấy sản phẩm trong cửa hàng');
     }
 
-    return product;
+    const expiryMap = await ProductExpiryService.getStoreExpiryMap(storeId, prisma);
+    return {
+      ...product,
+      expiryDate: expiryMap[String(product.id)] ?? null,
+    };
   }
 
   private async resolveCategoryId(
@@ -292,6 +303,11 @@ export class ProductService {
         },
       });
 
+      const savedExpiry =
+        input.expiryDate !== undefined
+          ? await ProductExpiryService.setProductExpiry(storeId, product.id, input.expiryDate, tx)
+          : null;
+
       await AuditLogService.create(tx, {
         storeId,
         userId: userId ?? null,
@@ -302,11 +318,12 @@ export class ProductService {
           id: product.id,
           code: product.code,
           isActive: product.isActive,
+          expiryDate: savedExpiry ?? null,
           stockItemIds: created?.stockItems.map((item) => item.id) ?? [],
         },
       });
 
-      return created;
+      return created ? { ...created, expiryDate: savedExpiry ?? null } : created;
     }).then((created) => {
       // Post-commit: history imported before this SKU existed must be linked and summarized now.
       const stockItemIds = created?.stockItems.map((item) => item.id) ?? [];
@@ -471,7 +488,15 @@ export class ProductService {
         },
         include: {
           category: true,
-          stockItems: true,
+          stockItems: {
+            include: {
+              balances: {
+                include: {
+                  warehouse: true,
+                },
+              },
+            },
+          },
         },
       });
 
@@ -480,6 +505,12 @@ export class ProductService {
           where: { productId: id, storeId },
           data: { isActive: input.isActive },
         });
+      }
+
+      let nextExpiry: string | null = existingProduct.expiryDate ?? null;
+      if (input.expiryDate !== undefined) {
+        const updatedExpiry = await ProductExpiryService.setProductExpiry(storeId, id, input.expiryDate, tx);
+        nextExpiry = updatedExpiry ?? null;
       }
 
       const action =
@@ -511,8 +542,12 @@ export class ProductService {
         },
       });
 
-      return updated;
-    }).then((updated) => {
+      return { ...updated, expiryDate: nextExpiry };
+    }).then(async (updated) => {
+      // Post-commit: sync expiry alerts immediately when expiry date or active state changes.
+      if (input.expiryDate !== undefined || input.isActive !== undefined) {
+        await ProductExpiryService.syncStoreExpiryAlerts(storeId, { prisma, force: true });
+      }
       // Post-commit: price/cost or active-state changes alter pricing and risk evaluation.
       const priceChanged =
         input.sellingPrice !== undefined || input.salePrice !== undefined || input.costPrice !== undefined;
@@ -569,6 +604,7 @@ export class ProductService {
           await tx.stockItem.deleteMany({ where: { id: { in: stockItemIds }, storeId } });
         }
 
+        await ProductExpiryService.setProductExpiry(storeId, id, null, tx);
         await tx.product.delete({ where: { id } });
         return { ...existingProduct, hardDeleted: true };
       }
@@ -603,6 +639,9 @@ export class ProductService {
       });
 
       return updated;
+    }).then(async (res) => {
+      await ProductExpiryService.syncStoreExpiryAlerts(storeId, { prisma, force: true });
+      return res;
     });
   }
 }

@@ -34,6 +34,13 @@ export const createProductSchema = z.object({
   code: z.string().min(1, 'Mã sản phẩm không được để trống').regex(/^[A-Za-z0-9_-]+$/, 'Mã sản phẩm chỉ chứa ký tự chữ cái, số, gạch nối hoặc gạch dưới'),
   description: z.string().optional(),
   imageUrl: z.string().optional().or(z.literal('')).nullable(),
+  expiryDate: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Ngày hết hạn phải có định dạng YYYY-MM-DD')
+    .optional()
+    .or(z.literal(''))
+    .nullable(),
   items: z.array(stockItemInputSchema).min(1, 'Sản phẩm phải có ít nhất 1 mã SP/biến thể'),
 }).superRefine((input, ctx) => {
   const seen = new Set<string>();
@@ -92,4 +99,11 @@ export const updateProductSchema = z.object({
     .optional(),
   minStockLevel: z.coerce.number().int().min(0).optional(),
   alertThreshold: z.coerce.number().int().min(0).optional(),
+  expiryDate: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Ngày hết hạn phải có định dạng YYYY-MM-DD')
+    .optional()
+    .or(z.literal(''))
+    .nullable(),
 });

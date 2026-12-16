@@ -7,6 +7,7 @@ import { DecisionRecomputeQueue } from '../../modules/decision-engine/recompute-
 import { toBusinessDateKey } from '../utils/business-date';
 import { logger } from '../logger';
 import { AutonomousRestockService } from '../../modules/assistant/autonomous-restock.service';
+import { ProductExpiryService } from '../../modules/products/product-expiry.service';
 
 /**
  * Post-commit trigger facade for the Decision Engine.
@@ -58,6 +59,7 @@ export class BusinessSyncService {
    */
   async syncStockItems(storeId: number, stockItemIds: number[]): Promise<void> {
     const uniqueIds = Array.from(new Set(stockItemIds));
+    await ProductExpiryService.syncStoreExpiryAlerts(storeId, { prisma: this.prisma, force: true });
     await this.queue.enqueue(storeId, uniqueIds);
     this.checkAndPushStockAlerts(storeId, uniqueIds).catch((err) => {
       logger.warn('syncStockItems_push_alert_failed', { err });
@@ -69,6 +71,7 @@ export class BusinessSyncService {
    * Updates today's sales summary facts and re-evaluates sold stock items.
    */
   async syncAfterSale(storeId: number, stockItemIds: number[]): Promise<void> {
+    await ProductExpiryService.syncStoreExpiryAlerts(storeId, { prisma: this.prisma, force: true });
     await this.queue.enqueue(storeId, stockItemIds, { summaryDateKeys: [toBusinessDateKey(new Date())] });
     this.checkAndPushStockAlerts(storeId, stockItemIds).catch((err) => {
       logger.warn('syncAfterSale_push_alert_failed', { err });
@@ -97,6 +100,7 @@ export class BusinessSyncService {
    * stock-take completion, or product import.
    */
   async syncAfterInventoryMovement(storeId: number, stockItemIds: number[]): Promise<void> {
+    await ProductExpiryService.syncStoreExpiryAlerts(storeId, { prisma: this.prisma, force: true });
     await this.queue.enqueue(storeId, stockItemIds);
     this.checkAndPushStockAlerts(storeId, stockItemIds).catch((err) => {
       logger.warn('syncAfterInventoryMovement_push_alert_failed', { err });
@@ -108,6 +112,7 @@ export class BusinessSyncService {
    * Returns are attributed to the business date they are recorded, so today's summary is rebuilt.
    */
   async syncAfterCancelOrReturn(storeId: number, stockItemIds: number[]): Promise<void> {
+    await ProductExpiryService.syncStoreExpiryAlerts(storeId, { prisma: this.prisma, force: true });
     await this.queue.enqueue(storeId, stockItemIds, { summaryDateKeys: [toBusinessDateKey(new Date())] });
   }
 

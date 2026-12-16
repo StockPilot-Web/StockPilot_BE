@@ -10,6 +10,7 @@ import {
   ImportMode,
 } from './import-export.schema';
 import { MAX_PRODUCT_PRICE } from '../products/product.schema';
+import { ProductExpiryService } from '../products/product-expiry.service';
 import { toDecimal } from '../../common/utils/decimal';
 import { StockLedgerService } from '../inventory/stock-ledger.service';
 import { ConflictError, NotFoundError, ValidationError } from '../../common/errors/app-error';
@@ -1420,6 +1421,8 @@ export class ImportExportService {
    * Export Alerts as CSV
    */
   async exportAlertsCsv(storeId: number, role?: string): Promise<string> {
+    await ProductExpiryService.syncStoreExpiryAlerts(storeId, { prisma: this.prisma });
+
     const alerts = await this.prisma.alert.findMany({
       where: {
         storeId,
@@ -1447,11 +1450,16 @@ export class ImportExportService {
     const rows: string[] = [headers.join(',')];
 
     for (const a of alerts) {
+      const reason =
+        a.reasonJson && typeof a.reasonJson === 'object' && !Array.isArray(a.reasonJson)
+          ? (a.reasonJson as Record<string, unknown>)
+          : null;
+      const effectiveType = reason?.alertSubType === 'EXPIRY' ? 'EXPIRY' : a.type;
       const row = [
         sanitizeCsvCell(a.id),
         sanitizeCsvCell(a.stockItem.sku),
         sanitizeCsvCell(a.stockItem.name),
-        sanitizeCsvCell(a.type),
+        sanitizeCsvCell(effectiveType),
         sanitizeCsvCell(a.severity),
         sanitizeCsvCell(a.status),
         sanitizeCsvCell(a.riskScore ?? ''),
