@@ -3,6 +3,13 @@ import { ImportExportService } from './import-export.service';
 
 const service = new ImportExportService();
 
+function sendCsvResponse(res: Response, filename: string, csv: string) {
+  const withBom = csv.startsWith('\uFEFF') ? csv : `\uFEFF${csv}`;
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  return res.status(200).send(withBom);
+}
+
 export class ImportExportController {
   async preview(req: Request, res: Response, next: NextFunction) {
     try {
@@ -31,9 +38,7 @@ export class ImportExportController {
     try {
       const storeId = req.user!.storeId!;
       const csv = await service.exportProductsCsv(storeId, req.user?.role);
-      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-      res.setHeader('Content-Disposition', 'attachment; filename="products.csv"');
-      return res.status(200).send(csv);
+      return sendCsvResponse(res, 'products.csv', csv);
     } catch (error) {
       next(error);
     }
@@ -43,9 +48,7 @@ export class ImportExportController {
     try {
       const storeId = req.user!.storeId!;
       const csv = await service.exportInventoryCsv(storeId, req.user?.role);
-      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-      res.setHeader('Content-Disposition', 'attachment; filename="inventory.csv"');
-      return res.status(200).send(csv);
+      return sendCsvResponse(res, 'inventory.csv', csv);
     } catch (error) {
       next(error);
     }
@@ -55,9 +58,7 @@ export class ImportExportController {
     try {
       const storeId = req.user!.storeId!;
       const csv = await service.exportOrdersCsv(storeId);
-      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-      res.setHeader('Content-Disposition', 'attachment; filename="orders.csv"');
-      return res.status(200).send(csv);
+      return sendCsvResponse(res, 'orders.csv', csv);
     } catch (error) {
       next(error);
     }
@@ -67,9 +68,7 @@ export class ImportExportController {
     try {
       const storeId = req.user!.storeId!;
       const csv = await service.exportSalesCsv(storeId);
-      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-      res.setHeader('Content-Disposition', 'attachment; filename="sales.csv"');
-      return res.status(200).send(csv);
+      return sendCsvResponse(res, 'sales.csv', csv);
     } catch (error) {
       next(error);
     }
@@ -79,9 +78,7 @@ export class ImportExportController {
     try {
       const storeId = req.user!.storeId!;
       const csv = await service.exportReturnsCsv(storeId);
-      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-      res.setHeader('Content-Disposition', 'attachment; filename="returns.csv"');
-      return res.status(200).send(csv);
+      return sendCsvResponse(res, 'returns.csv', csv);
     } catch (error) {
       next(error);
     }
@@ -91,9 +88,7 @@ export class ImportExportController {
     try {
       const storeId = req.user!.storeId!;
       const csv = await service.exportDecisionReportCsv(storeId);
-      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-      res.setHeader('Content-Disposition', 'attachment; filename="decision_report.csv"');
-      return res.status(200).send(csv);
+      return sendCsvResponse(res, 'decision_report.csv', csv);
     } catch (error) {
       next(error);
     }
@@ -103,9 +98,7 @@ export class ImportExportController {
     try {
       const storeId = req.user!.storeId!;
       const csv = await service.exportAlertsCsv(storeId, req.user?.role);
-      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-      res.setHeader('Content-Disposition', 'attachment; filename="smart_alerts.csv"');
-      return res.status(200).send(csv);
+      return sendCsvResponse(res, 'smart_alerts.csv', csv);
     } catch (error) {
       next(error);
     }
@@ -115,9 +108,7 @@ export class ImportExportController {
     try {
       const storeId = req.user!.storeId!;
       const csv = await service.exportPricingRecommendationsCsv(storeId);
-      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-      res.setHeader('Content-Disposition', 'attachment; filename="pricing_recommendations.csv"');
-      return res.status(200).send(csv);
+      return sendCsvResponse(res, 'pricing_recommendations.csv', csv);
     } catch (error) {
       next(error);
     }
