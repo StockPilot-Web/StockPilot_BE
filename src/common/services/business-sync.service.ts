@@ -19,6 +19,7 @@ import { ProductExpiryService } from '../../modules/products/product-expiry.serv
 export class BusinessSyncService {
   private static instance: BusinessSyncService | null = null;
   private readonly queue: DecisionRecomputeQueue;
+  private readonly pendingSideEffects = new Set<Promise<unknown>>();
 
   constructor(private readonly prisma: PrismaClient = defaultPrisma) {
     this.queue = new DecisionRecomputeQueue(
@@ -49,9 +50,19 @@ export class BusinessSyncService {
     }
   }
 
+  private runExpirySync(storeId: number): Promise<void> {
+    const task = ProductExpiryService.syncStoreExpiryAlerts(storeId, { prisma: this.prisma, force: true }).finally(
+      () => {
+        this.pendingSideEffects.delete(task);
+      }
+    );
+    this.pendingSideEffects.add(task);
+    return task;
+  }
+
   /** Processes queued work immediately (graceful shutdown). */
   async flush(): Promise<void> {
-    await this.queue.flush();
+    await Promise.all([this.queue.flush(), Promise.allSettled(Array.from(this.pendingSideEffects))]);
   }
 
   /**
@@ -59,8 +70,9 @@ export class BusinessSyncService {
    */
   async syncStockItems(storeId: number, stockItemIds: number[]): Promise<void> {
     const uniqueIds = Array.from(new Set(stockItemIds));
-    await ProductExpiryService.syncStoreExpiryAlerts(storeId, { prisma: this.prisma, force: true });
-    await this.queue.enqueue(storeId, uniqueIds);
+    const queued = this.queue.enqueue(storeId, uniqueIds);
+    const expiry = this.runExpirySync(storeId);
+    await Promise.all([queued, expiry]);
     this.checkAndPushStockAlerts(storeId, uniqueIds).catch((err) => {
       logger.warn('syncStockItems_push_alert_failed', { err });
     });
@@ -71,8 +83,11 @@ export class BusinessSyncService {
    * Updates today's sales summary facts and re-evaluates sold stock items.
    */
   async syncAfterSale(storeId: number, stockItemIds: number[]): Promise<void> {
-    await ProductExpiryService.syncStoreExpiryAlerts(storeId, { prisma: this.prisma, force: true });
-    await this.queue.enqueue(storeId, stockItemIds, { summaryDateKeys: [toBusinessDateKey(new Date())] });
+    const queued = this.queue.enqueue(storeId, stockItemIds, {
+      summaryDateKeys: [toBusinessDateKey(new Date())],
+    });
+    const expiry = this.runExpirySync(storeId);
+    await Promise.all([queued, expiry]);
     this.checkAndPushStockAlerts(storeId, stockItemIds).catch((err) => {
       logger.warn('syncAfterSale_push_alert_failed', { err });
     });
@@ -100,8 +115,9 @@ export class BusinessSyncService {
    * stock-take completion, or product import.
    */
   async syncAfterInventoryMovement(storeId: number, stockItemIds: number[]): Promise<void> {
-    await ProductExpiryService.syncStoreExpiryAlerts(storeId, { prisma: this.prisma, force: true });
-    await this.queue.enqueue(storeId, stockItemIds);
+    const queued = this.queue.enqueue(storeId, stockItemIds);
+    const expiry = this.runExpirySync(storeId);
+    await Promise.all([queued, expiry]);
     this.checkAndPushStockAlerts(storeId, stockItemIds).catch((err) => {
       logger.warn('syncAfterInventoryMovement_push_alert_failed', { err });
     });
@@ -112,8 +128,11 @@ export class BusinessSyncService {
    * Returns are attributed to the business date they are recorded, so today's summary is rebuilt.
    */
   async syncAfterCancelOrReturn(storeId: number, stockItemIds: number[]): Promise<void> {
-    await ProductExpiryService.syncStoreExpiryAlerts(storeId, { prisma: this.prisma, force: true });
-    await this.queue.enqueue(storeId, stockItemIds, { summaryDateKeys: [toBusinessDateKey(new Date())] });
+    const queued = this.queue.enqueue(storeId, stockItemIds, {
+      summaryDateKeys: [toBusinessDateKey(new Date())],
+    });
+    const expiry = this.runExpirySync(storeId);
+    await Promise.all([queued, expiry]);
   }
 
   /**

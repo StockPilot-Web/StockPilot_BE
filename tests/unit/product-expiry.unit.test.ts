@@ -1,5 +1,6 @@
 import { ProductExpiryService } from '../../src/modules/products/product-expiry.service';
 import { DecisionJobsService } from '../../src/modules/decision-engine/decision-jobs.service';
+import { BusinessSyncService } from '../../src/common/services/business-sync.service';
 
 describe('ProductExpiryService — 5-day WARNING & 3-day CRITICAL alert lifecycle (no DB column change)', () => {
   const baseNow = new Date('2026-12-16T03:00:00.000Z'); // 2026-12-16 10:00 +07:00
@@ -241,6 +242,30 @@ describe('ProductExpiryService — 5-day WARNING & 3-day CRITICAL alert lifecycl
         force: true,
         now: baseNow,
       });
+      spy.mockRestore();
+    });
+
+    it('enqueues SKU recomputation synchronously before awaiting expiry sync so immediate flush() drains it', async () => {
+      let resolveExpiry!: () => void;
+      const slowExpiry = new Promise<void>((res) => {
+        resolveExpiry = res;
+      });
+      const spy = jest.spyOn(ProductExpiryService, 'syncStoreExpiryAlerts').mockReturnValue(slowExpiry);
+
+      const sync = new BusinessSyncService({} as any);
+      const recomputeSpy = jest
+        .spyOn((sync as any).queue.engine, 'recomputeSku')
+        .mockResolvedValue(undefined);
+
+      // Fire-and-forget post-commit trigger followed immediately by flush() (mirrors integration test)
+      void sync.syncAfterInventoryMovement(1, [501]);
+      expect((sync as any).queue.pendingSkuCount()).toBe(1);
+
+      const flushPromise = sync.flush();
+      resolveExpiry();
+      await flushPromise;
+
+      expect(recomputeSpy).toHaveBeenCalledWith(1, 501);
       spy.mockRestore();
     });
   });
