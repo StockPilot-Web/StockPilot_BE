@@ -10,10 +10,9 @@ name: Continuous Deployment to VPS
 #   VPS_KNOWN_HOSTS                  nên có: kết quả `ssh-keyscan -p <port> <host>` để chống giả mạo máy chủ
 #   VPS_PASSWORD                     chỉ dùng khi chưa có VPS_SSH_KEY (không khuyến khích)
 
+# Tự động deploy khi push lên main đã TẮT (19/12/2026). Muốn deploy thì vào tab Actions
+# > Continuous Deployment to VPS > Run workflow. Bật lại: thêm lại khối `push: branches: [main]`.
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
 
 permissions:
